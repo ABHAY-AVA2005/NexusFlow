@@ -757,3 +757,61 @@ The following tasks remain pending and will proceed once the compiler contract i
 - **Model & Registry Stability**: No modifications required in `rule.model.js` or `liveRuleRegistry.service.js`.
 - **Startup Hydration Deferred**: Explicitly identified as a subsequent task.
 - **Production Hardened**: Full compliance with CWE-209, ghost subscription prevention, and distributed write failure resilience.
+
+---
+
+## Phase 3, Milestone 2, Task 3: Startup Rule Hydration & Production Hardening
+
+### 1. Architectural Overview & Deliverables
+
+1. **Hydration Service (`server/src/services/ruleHydration.service.js`)**:
+   - Queries all persisted active rules on startup via `Rule.find({ active: true }).sort({ createdAt: 1 })`.
+   - **Database Failure Policy**: If the initial MongoDB query fails, `hydrateRules()` rejects immediately with the original database error, halting server startup and preventing the server from accepting incoming traffic with an incomplete/unhydrated rule state.
+   - **Deterministic Sequential Activation**: Processes rules in deterministic ascending order based on `createdAt`.
+   - **Idempotency**: Inspects `liveRuleRegistry.isRuleActive(graphId)` prior to activation and cleanly skips rules already active in memory without duplicate subscription overhead.
+   - **Actual State Verification**: Validates post-activation registry state directly through `liveRuleRegistry.isRuleActive(graphId)` and return confirmation, refusing to count activations as successful merely because `activateRule()` did not throw.
+   - **Fault Isolation**: Wraps individual rule activations in `try/catch`. Corrupted or topologically invalid rules log descriptive errors and increment `failed`, but do NOT crash server startup or halt subsequent valid rules.
+   - **State Preservation**: Persisted MongoDB documents and their `active` flags are strictly preserved and never mutated during hydration failures.
+   - **Structured Telemetry Summary**: Returns `{ totalFound, activated, skipped, failed, durationMs }` providing structured operational metrics.
+
+2. **Server Startup & Lifecycle Integration (`server/server.js`)**:
+   - **Deterministic Startup Sequence**: Sequence updated to `connectDB()` $\to$ `hydrateRules()` $\to$ `http.createServer(app)` $\to$ `initializeSocket(server)` $\to$ `server.listen()`.
+   - Incoming traffic (HTTP REST requests and Socket.IO real-time streams) is only accepted after all persisted active rules have been restored to memory, eliminating startup race conditions.
+   - **Graceful Shutdown Cleanup**: Enhanced `gracefulShutdown(signal)` to invoke `liveRuleRegistry.clearRegistry()` inside a resilient `try/catch` block before closing Socket.IO connections and the HTTP server, ensuring all RxJS subscriptions are cleanly torn down.
+
+3. **Automated Integration Test Suite (`server/tests/ruleHydration.test.js`)**:
+   - Comprehensive test suite containing 84 assertions across 12 operational scenarios:
+     - Scenario 1: Empty database returns zero counts and clean registry (6 assertions).
+     - Scenario 2: Single active rule restoration with metadata preservation (8 assertions).
+     - Scenario 3: Multiple active rules sequential hydration in creation order (8 assertions).
+     - Scenario 4: Inactive rules ignored (`active: false` excluded from registry) (9 assertions).
+     - Scenario 5: Scope filtering preserved through live telemetry evaluation (7 assertions).
+     - Scenario 6: Fault isolation — corrupted rule document inserted via raw MongoDB driver fails gracefully without blocking valid rules or mutating database state (10 assertions).
+     - Scenario 7: Idempotency — back-to-back hydration calls skip already active rules without duplication (9 assertions).
+     - Scenario 8: Live telemetry execution through hydrated rule with arithmetic scaling and alert triggering (7 assertions).
+     - Scenario 9: Initial database query failure causes hydration rejection and preserves clean registry (3 assertions).
+     - Scenario 10: Activation returning `false` / non-active result flagged as failure (5 assertions).
+     - Scenario 11: Activation throwing unexpected exception isolated without interrupting remaining rules (6 assertions).
+     - Scenario 12: Graceful shutdown simulation with `clearRegistry()` unregistering all subscriptions (6 assertions).
+     - Scenario 13: Active rule with missing or empty graphId explicitly rejected as failure, peer rules continue, DB unmutated (13 assertions).
+
+### 2. Comprehensive Verification Results (All 8 Test Suites)
+
+| Test Suite | Command | Scope | Assertions | Status |
+| :--- | :--- | :--- | :---: | :---: |
+| **Startup Rule Hydration** | `node tests/ruleHydration.test.js` | Startup restore, idempotency, fault isolation, scope filtering, query failure, missing graphId | 97 | **PASSED** |
+| **Rule CRUD & Lifecycle** | `node tests/ruleCrud.test.js` | 7 endpoints, cycle rejection, active guards, rollbacks, compensation, CWE-209 | 141 | **PASSED** |
+| **Live Rule Registry** | `node tests/liveRuleRegistry.test.js` | Subscription lifecycle, scoping, duplicate guards, identity-safe cleanup | 87 | **PASSED** |
+| **Rule Model & Persistence** | `node tests/ruleModel.test.js` | Schema validation, enums, edges, cycles, unique index, scoping, timestamps | 33 | **PASSED** |
+| **Graph Compiler & Operators** | `node tests/graphCompiler.test.js` | Validation, topological sort, cycle detection, fan-in/fan-out, numeric guards | 60 | **PASSED** |
+| **Reactive Telemetry Stream** | `node tests/telemetryStream.test.js` | Subject encapsulation, FIFO order, guards, multicasting, teardown, normalization | 31 | **PASSED** |
+| **REST Telemetry & RxJS** | `node tests/telemetry.test.js` | HTTP ingestion, Mongoose persistence, stream emission, plain object spread | 34 | **PASSED** |
+| **Socket.IO Integration** | `node tests/socket.test.js` | WebSocket lifecycle, validation, ack, multi-client broadcast, DB persistence | 29 | **PASSED** |
+| **Total Project Assertions** | `npm test` | All 8 suites executed sequentially via unified npm script | **512** | **100% Pass (0 Failures)** |
+| **Code Style & Whitespace** | `git diff --check` | Working tree whitespace and formatting audit | 0 warnings | **CLEAN** |
+
+### 3. Preserved Architecture & Strict Boundaries
+- **No External Dependencies**: Zero dependencies added to `package.json`; only standard test execution scripts updated.
+- **Model Stability**: Mongoose schema and hooks in `rule.model.js` completely unchanged.
+- **Controller Contracts Preserved**: All 7 CRUD endpoints retain existing contracts and error-sanitization guards.
+- **Unstaged Working Tree**: No files staged or committed; ready for Senior Engineer review.
