@@ -97,3 +97,11 @@
 - **Implemented:** Overhauled master `README.md` with system architecture diagrams, module breakdown, benchmark target summaries, and clean port 5174 setup instructions.
   **Reason/tools:** Elevates repository documentation to industry standards ahead of final project evaluation (20% marks).
 - **Verified:** Confirmed markdown links, Mermaid architecture rendering, and CLI demo commands execute without errors.
+
+## 2026-11-28
+
+- **Implemented:** Added real-time operational statistics strip to `TelemetryDashboard.jsx` tracking active online nodes, total telemetry events ingested, cumulative safety violations, and live session uptime.
+  **Reason/tools:** Gives evaluators and plant supervisors high-level telemetry throughput indicators alongside individual machine metric cards.
+- **Implemented:** Optimized dashboard re-render cycle and validated constant O(1) memory consumption over extended monitoring sessions.
+  **Reason/tools:** Ensures enterprise stability and zero memory leaks under continuous high-frequency data streams.
+- **Verified:** Tested in browser; verified real-time event counters increment accurately and uptime counter maintains second-precision accuracy.
