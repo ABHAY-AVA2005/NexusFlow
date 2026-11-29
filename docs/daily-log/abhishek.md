@@ -105,3 +105,11 @@
 - **Implemented:** Optimized dashboard re-render cycle and validated constant O(1) memory consumption over extended monitoring sessions.
   **Reason/tools:** Ensures enterprise stability and zero memory leaks under continuous high-frequency data streams.
 - **Verified:** Tested in browser; verified real-time event counters increment accurately and uptime counter maintains second-precision accuracy.
+
+## 2026-11-29
+
+- **Implemented:** Added manual anomaly injection method `triggerManualAnomaly()` in `useTelemetrySocket.js` and wired a dedicated `⚡ Trigger Anomaly Spike` control button into `TelemetryDashboard.jsx`.
+  **Reason/tools:** Allows live evaluation panels and test engineers to inject immediate critical threshold violations on demand during viva demonstrations.
+- **Implemented:** Synchronized manual anomaly dispatch with acoustic synthesizer chimes, red dot chart markers, and floating auto-dismiss toasts.
+  **Reason/tools:** Provides instant end-to-end multi-sensory feedback across the dashboard upon simulated emergency spikes.
+- **Verified:** Tested in browser; verified clicking the spike button immediately transitions the turbine node to CRITICAL, highlights the point on the chart, and triggers the audio-visual toast alert.

@@ -12,6 +12,7 @@ export default function TelemetryDashboard() {
     connectionStatus,
     isPaused,
     togglePause,
+    triggerManualAnomaly,
     sensorSummary,
     clearAlerts,
   } = useTelemetrySocket();
@@ -80,6 +81,28 @@ export default function TelemetryDashboard() {
 
         {/* Controls Bar */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          {/* Instant Anomaly Spike Trigger Button (Ideal for Live Evaluator Demos) */}
+          <button
+            onClick={() => triggerManualAnomaly('turbine-01')}
+            title="Inject an immediate critical temperature spike for live demonstration"
+            style={{
+              background: '#ef444422',
+              color: '#f87171',
+              border: '1px solid #ef444488',
+              borderRadius: '6px',
+              padding: '6px 14px',
+              fontSize: '0.8rem',
+              cursor: 'pointer',
+              fontWeight: '600',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              transition: 'all 0.2s',
+            }}
+          >
+            <span>⚡</span> Trigger Anomaly Spike
+          </button>
+
           {/* Pause / Resume Button */}
           <button
             onClick={togglePause}
