@@ -4,6 +4,7 @@ import MetricsCard from './MetricsCard';
 import SensorChart from './SensorChart';
 import AlertsPanel from './AlertsPanel';
 import AlertToast from './AlertToast';
+import SensorThresholds from './SensorThresholds';
 
 export default function TelemetryDashboard() {
   const {
@@ -20,6 +21,15 @@ export default function TelemetryDashboard() {
   const [activeToast, setActiveToast] = useState(null);
   const [totalEvents, setTotalEvents] = useState(0);
   const [uptime, setUptime] = useState(0);
+  const [isConfigOpen, setIsConfigOpen] = useState(false);
+
+  // Default calibrated safety thresholds per machine node
+  const [thresholds, setThresholds] = useState({
+    'turbine-01': { maxTemp: 85, maxVib: 5.5 },
+    'boiler-04': { maxTemp: 92, maxVib: 4.5 },
+    'pump-12': { maxTemp: 78, maxVib: 5.0 },
+    'conveyor-09': { maxTemp: 70, maxVib: 5.2 },
+  });
 
   // Uptime session counter
   useEffect(() => {
@@ -65,6 +75,15 @@ export default function TelemetryDashboard() {
 
   return (
     <div style={{ padding: '24px', background: '#07111f', minHeight: '100vh', color: '#e0e1dd' }}>
+      {/* Calibration Modal */}
+      {isConfigOpen && (
+        <SensorThresholds
+          thresholds={thresholds}
+          onSave={(newThresholds) => setThresholds(newThresholds)}
+          onClose={() => setIsConfigOpen(false)}
+        />
+      )}
+
       {/* Floating Critical Alert Toast Banner */}
       <AlertToast alert={activeToast} onDismiss={() => setActiveToast(null)} />
 
@@ -81,10 +100,26 @@ export default function TelemetryDashboard() {
 
         {/* Controls Bar */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-          {/* Instant Anomaly Spike Trigger Button (Ideal for Live Evaluator Demos) */}
+          {/* Calibrate Thresholds Button */}
+          <button
+            onClick={() => setIsConfigOpen(true)}
+            style={{
+              background: '#1e293b',
+              color: '#38bdf8',
+              border: '1px solid #38bdf866',
+              borderRadius: '6px',
+              padding: '6px 12px',
+              fontSize: '0.8rem',
+              cursor: 'pointer',
+              fontWeight: '500',
+            }}
+          >
+            ⚙️ Calibrate
+          </button>
+
+          {/* Instant Anomaly Spike Trigger Button */}
           <button
             onClick={() => triggerManualAnomaly('turbine-01')}
-            title="Inject an immediate critical temperature spike for live demonstration"
             style={{
               background: '#ef444422',
               color: '#f87171',
@@ -97,7 +132,6 @@ export default function TelemetryDashboard() {
               display: 'flex',
               alignItems: 'center',
               gap: '6px',
-              transition: 'all 0.2s',
             }}
           >
             <span>⚡</span> Trigger Anomaly Spike
@@ -117,7 +151,7 @@ export default function TelemetryDashboard() {
               fontWeight: '500',
             }}
           >
-            {isPaused ? '▶ Resume Stream' : '⏸ Pause Stream'}
+            {isPaused ? '▶ Resume' : '⏸ Pause'}
           </button>
 
           {/* Connection State Badge */}

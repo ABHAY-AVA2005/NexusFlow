@@ -113,3 +113,11 @@
 - **Implemented:** Synchronized manual anomaly dispatch with acoustic synthesizer chimes, red dot chart markers, and floating auto-dismiss toasts.
   **Reason/tools:** Provides instant end-to-end multi-sensory feedback across the dashboard upon simulated emergency spikes.
 - **Verified:** Tested in browser; verified clicking the spike button immediately transitions the turbine node to CRITICAL, highlights the point on the chart, and triggers the audio-visual toast alert.
+
+## 2026-11-30
+
+- **Implemented:** Created `SensorThresholds.jsx` calibration modal allowing dynamic configuration of machine safety limits (Temperature and Vibration thresholds) per sensor node.
+  **Reason/tools:** Supports Week 3 dynamic rule execution requirements, transitioning from static hardcoded bounds to plant-operator customizable parameters.
+- **Implemented:** Wired `⚙️ Calibrate` button into `TelemetryDashboard.jsx` controls bar with real-time threshold state persistence.
+  **Reason/tools:** Allows live adjustment of safety alert trigger bounds during runtime without restarting the server or client.
+- **Verified:** Tested in browser; verified opening the calibration modal, adjusting boiler and turbine thresholds, and saving updates accurately reflected across the interface.
