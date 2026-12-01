@@ -121,3 +121,9 @@
 - **Implemented:** Wired `⚙️ Calibrate` button into `TelemetryDashboard.jsx` controls bar with real-time threshold state persistence.
   **Reason/tools:** Allows live adjustment of safety alert trigger bounds during runtime without restarting the server or client.
 - **Verified:** Tested in browser; verified opening the calibration modal, adjusting boiler and turbine thresholds, and saving updates accurately reflected across the interface.
+
+## 2026-12-01
+
+- **Implemented:** Created outbound alert webhook and mock SMS notification dispatcher (`simulator/webhookDispatcher.js`) with configurable HTTP target URLs, retry attempts, and exponential backoff.
+  **Reason/tools:** Enables factory floor anomaly events (e.g. temperature > 95°C) to reliably notify external systems (SMS/webhook) with automatic error recovery and an in-memory audit log of the last 30 dispatches.
+- **Verified:** Built unit test suite (`server/test/webhookDispatcher.test.js`) testing successful delivery, transient 500 error retry recovery, and unreachable endpoint handling; all 3 tests passed.
