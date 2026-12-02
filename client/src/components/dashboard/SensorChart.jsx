@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import {
   ResponsiveContainer,
-  ComposedChart,
+  AreaChart,
   Area,
   Line,
   XAxis,
@@ -260,7 +260,7 @@ export default function SensorChart({ data }) {
                 isAnimationActive={false}
               />
             )}
-          </ComposedChart>
+          </AreaChart>
         </ResponsiveContainer>
       </div>
     </div>

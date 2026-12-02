@@ -25,7 +25,6 @@ const createTelemetry = async (req, res, next) => {
     }
 
     const savedRecord = await Telemetry.create(telemetryData);
-    publishTelemetry(toBroadcastPayload(req.body, savedRecord));
 
     // Normalize to plain JavaScript object before publishing into central reactive stream
     const plainRecord = typeof savedRecord.toObject === 'function'
@@ -63,8 +62,8 @@ const createTelemetry = async (req, res, next) => {
 const createTelemetryBatch = async (req, res, next) => {
   try {
     const records = await Telemetry.insertMany(req.sanitizedTelemetryBatch);
-    const telemetry = records.map((record, index) =>
-      toBroadcastPayload(req.body.batch[index], record)
+    const telemetry = records.map((record) =>
+      typeof record.toObject === 'function' ? record.toObject() : record
     );
     telemetry.forEach(publishTelemetry);
 
