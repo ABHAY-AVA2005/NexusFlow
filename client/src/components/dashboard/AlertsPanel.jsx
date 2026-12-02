@@ -1,10 +1,15 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+
+const WEBHOOK_ENDPOINT = 'http://localhost:5000/api/alerts/webhook';
 
 export default function AlertsPanel({ alerts, onClear }) {
   const [filter, setFilter] = useState('ALL'); // 'ALL' | 'CRITICAL'
   const [soundEnabled, setSoundEnabled] = useState(false);
+  const [webhookEnabled, setWebhookEnabled] = useState(false);
+  const [dispatchStatus, setDispatchStatus] = useState({});
+  const dispatchedIdsRef = useRef(new Set());
 
-  // Web Audio API chime synthesizer (self-contained, zero external files required)
+  // Web Audio API chime synthesizer (self-contained, no external audio files required)
   const playAlertChime = () => {
     if (!soundEnabled) return;
     try {
@@ -29,17 +34,75 @@ export default function AlertsPanel({ alerts, onClear }) {
     } catch {}
   };
 
-  // Play chime whenever a new critical alert arrives
+  // Dispatch alert payload to backend webhook receiver (with graceful offline mock-SMS fallback)
+  const dispatchWebhook = async (alert) => {
+    if (!alert || dispatchStatus[alert.id]?.state === 'sending') return;
+
+    setDispatchStatus((prev) => ({
+      ...prev,
+      [alert.id]: { state: 'sending', label: 'Sending...' },
+    }));
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1500);
+
+    try {
+      const response = await fetch(WEBHOOK_ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          incidentId: `INC-${Math.floor(alert.id)}`,
+          sensorId: alert.sensorId,
+          severity: alert.severity || 'HIGH',
+          message: alert.message,
+          timestamp: alert.timestamp,
+          channel: 'DASHBOARD_WEBHOOK',
+        }),
+      });
+
+      clearTimeout(timer);
+
+      if (response.ok) {
+        const data = await response.json();
+        setDispatchStatus((prev) => ({
+          ...prev,
+          [alert.id]: { state: 'sent', label: `✓ Webhook (${data.deliveryId.slice(-4)})` },
+        }));
+        return;
+      }
+      throw new Error(`HTTP ${response.status}`);
+    } catch {
+      clearTimeout(timer);
+      // Graceful offline fallback when running frontend standalone demo without backend server
+      setDispatchStatus((prev) => ({
+        ...prev,
+        [alert.id]: { state: 'simulated', label: '📱 Mock SMS Queued' },
+      }));
+    }
+  };
+
+  // Play chime & optionally auto-dispatch webhook on new critical alert
   useEffect(() => {
     if (alerts.length > 0 && alerts[0].severity === 'HIGH') {
+      const latestAlert = alerts[0];
       playAlertChime();
-    }
-  }, [alerts.length]);
 
-  // Export alert log to a JSON file for incident reporting
+      if (webhookEnabled && !dispatchedIdsRef.current.has(latestAlert.id)) {
+        dispatchedIdsRef.current.add(latestAlert.id);
+        dispatchWebhook(latestAlert);
+      }
+    }
+  }, [alerts.length, webhookEnabled]);
+
+  // Export alert log to JSON file
   const exportAlerts = () => {
     if (alerts.length === 0) return;
-    const blob = new Blob([JSON.stringify(alerts, null, 2)], { type: 'application/json' });
+    const enrichedAlerts = alerts.map((a) => ({
+      ...a,
+      webhookDispatch: dispatchStatus[a.id]?.label || 'Not dispatched',
+    }));
+    const blob = new Blob([JSON.stringify(enrichedAlerts, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -66,8 +129,8 @@ export default function AlertsPanel({ alerts, onClear }) {
         boxShadow: '0 4px 20px rgba(0,0,0,0.3)',
       }}
     >
-      {/* Top Header & Audio Chime Toggle */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
+      {/* Top Header, Webhook & Sound Toggles */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', gap: '8px', flexWrap: 'wrap' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <h3 style={{ margin: 0, fontSize: '1.05rem', color: '#f87171', fontWeight: '600' }}>
             🚨 Anomaly & Rule Alerts
@@ -86,22 +149,41 @@ export default function AlertsPanel({ alerts, onClear }) {
           </span>
         </div>
 
-        <button
-          onClick={() => setSoundEnabled(!soundEnabled)}
-          title="Toggle audio alert chime"
-          style={{
-            background: soundEnabled ? '#10b98122' : '#1e293b',
-            color: soundEnabled ? '#10b981' : '#94a3b8',
-            border: `1px solid ${soundEnabled ? '#10b981' : '#334155'}`,
-            borderRadius: '6px',
-            padding: '4px 10px',
-            fontSize: '0.75rem',
-            cursor: 'pointer',
-            transition: 'all 0.2s',
-          }}
-        >
-          {soundEnabled ? '🔔 Sound ON' : '🔕 Sound OFF'}
-        </button>
+        <div style={{ display: 'flex', gap: '6px' }}>
+          <button
+            onClick={() => setWebhookEnabled(!webhookEnabled)}
+            title="Auto-dispatch critical alerts to /api/alerts/webhook"
+            style={{
+              background: webhookEnabled ? '#38bdf822' : '#1e293b',
+              color: webhookEnabled ? '#38bdf8' : '#94a3b8',
+              border: `1px solid ${webhookEnabled ? '#38bdf8' : '#334155'}`,
+              borderRadius: '6px',
+              padding: '4px 10px',
+              fontSize: '0.73rem',
+              cursor: 'pointer',
+              transition: 'all 0.2s',
+            }}
+          >
+            {webhookEnabled ? '📡 Webhook ON' : '📡 Webhook OFF'}
+          </button>
+
+          <button
+            onClick={() => setSoundEnabled(!soundEnabled)}
+            title="Toggle audio alert chime"
+            style={{
+              background: soundEnabled ? '#10b98122' : '#1e293b',
+              color: soundEnabled ? '#10b981' : '#94a3b8',
+              border: `1px solid ${soundEnabled ? '#10b981' : '#334155'}`,
+              borderRadius: '6px',
+              padding: '4px 10px',
+              fontSize: '0.73rem',
+              cursor: 'pointer',
+              transition: 'all 0.2s',
+            }}
+          >
+            {soundEnabled ? '🔔 Sound ON' : '🔕 Sound OFF'}
+          </button>
+        </div>
       </div>
 
       {/* Filter Tabs & Action Buttons */}
@@ -158,7 +240,11 @@ export default function AlertsPanel({ alerts, onClear }) {
 
           {alerts.length > 0 && (
             <button
-              onClick={onClear}
+              onClick={() => {
+                setDispatchStatus({});
+                dispatchedIdsRef.current.clear();
+                onClear();
+              }}
               style={{
                 background: 'transparent',
                 border: '1px solid #334155',
@@ -182,27 +268,80 @@ export default function AlertsPanel({ alerts, onClear }) {
             ✅ No anomalies detected. System operating within normal thresholds.
           </div>
         ) : (
-          filteredAlerts.map((alert) => (
-            <div
-              key={alert.id}
-              style={{
-                background: '#1b263b',
-                borderLeft: '4px solid #ef4444',
-                padding: '10px 14px',
-                borderRadius: '6px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '4px',
-                boxShadow: '0 2px 8px rgba(0,0,0,0.2)',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.75rem' }}>
-                <strong style={{ color: '#fca5a5' }}>{alert.sensorId}</strong>
-                <span style={{ color: '#94a3b8', fontSize: '0.7rem' }}>{alert.timestamp}</span>
+          filteredAlerts.map((alert) => {
+            const status = dispatchStatus[alert.id];
+            return (
+              <div
+                key={alert.id}
+                style={{
+                  background: '#1b263b',
+                  borderLeft: '4px solid #ef4444',
+                  padding: '10px 14px',
+                  borderRadius: '6px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '6px',
+                  boxShadow: '0 2px 8px rgba(0,0,0,0.2)',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.75rem' }}>
+                  <strong style={{ color: '#fca5a5' }}>{alert.sensorId}</strong>
+                  <span style={{ color: '#94a3b8', fontSize: '0.7rem' }}>{alert.timestamp}</span>
+                </div>
+                <div style={{ fontSize: '0.8rem', color: '#e2e8f0' }}>{alert.message}</div>
+
+                {/* Per-Alert Webhook / Mock SMS Dispatch Action */}
+                <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center' }}>
+                  {status ? (
+                    <span
+                      style={{
+                        fontSize: '0.7rem',
+                        padding: '2px 8px',
+                        borderRadius: '999px',
+                        background:
+                          status.state === 'sent'
+                            ? '#10b98122'
+                            : status.state === 'simulated'
+                            ? '#f59e0b22'
+                            : '#38bdf822',
+                        color:
+                          status.state === 'sent'
+                            ? '#10b981'
+                            : status.state === 'simulated'
+                            ? '#f59e0b'
+                            : '#38bdf8',
+                        border: `1px solid ${
+                          status.state === 'sent'
+                            ? '#10b98144'
+                            : status.state === 'simulated'
+                            ? '#f59e0b44'
+                            : '#38bdf844'
+                        }`,
+                      }}
+                    >
+                      {status.label}
+                    </span>
+                  ) : (
+                    <button
+                      onClick={() => dispatchWebhook(alert)}
+                      title="Manually dispatch this alert to Webhook / Mock SMS gateway"
+                      style={{
+                        background: '#0f172a',
+                        color: '#38bdf8',
+                        border: '1px solid #334155',
+                        borderRadius: '5px',
+                        padding: '2px 8px',
+                        fontSize: '0.7rem',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      📤 Notify Webhook
+                    </button>
+                  )}
+                </div>
               </div>
-              <div style={{ fontSize: '0.8rem', color: '#e2e8f0' }}>{alert.message}</div>
-            </div>
-          ))
+            );
+          })
         )}
       </div>
     </div>

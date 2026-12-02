@@ -127,3 +127,9 @@
 - **Implemented:** Created outbound alert webhook and mock SMS notification dispatcher (`simulator/webhookDispatcher.js`) with configurable HTTP target URLs, retry attempts, and exponential backoff.
   **Reason/tools:** Enables factory floor anomaly events (e.g. temperature > 95°C) to reliably notify external systems (SMS/webhook) with automatic error recovery and an in-memory audit log of the last 30 dispatches.
 - **Verified:** Built unit test suite (`server/test/webhookDispatcher.test.js`) testing successful delivery, transient 500 error retry recovery, and unreachable endpoint handling; all 3 tests passed.
+
+## 2026-12-02
+
+- **Implemented:** Created webhook alert receiver endpoints (`POST /api/alerts/webhook`, `GET /api/alerts/webhook`, `DELETE /api/alerts/webhook`) in `server/src/routes/alerts.routes.js` mounted in `server/src/index.js`, and integrated live webhook/mock-SMS dispatch toggles and per-alert notification badges in `client/src/components/dashboard/AlertsPanel.jsx`.
+  **Reason/tools:** Connects the outbound webhook dispatcher and live dashboard UI so plant managers can auto-dispatch or manually trigger external notifications and inspect delivery receipts.
+- **Verified:** Added Express route and dispatcher integration tests (`server/test/alertsWebhook.test.js`); all 21 tests across 4 QA suites passed.
