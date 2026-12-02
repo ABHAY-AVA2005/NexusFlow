@@ -10,7 +10,10 @@
         "required": ["id", "type", "config"],
         "properties": {
           "id": { "type": "string" },
-          "type": { "type": "string" },
+          "type": {
+            "type": "string",
+            "enum": ["source", "math", "filter", "action"]
+          },
           "config": { "type": "object" }
         },
         "additionalProperties": true

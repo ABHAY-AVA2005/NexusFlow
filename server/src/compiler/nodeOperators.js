@@ -7,14 +7,13 @@
 const { filter, map } = require('rxjs/operators');
 
 function getNumericValue(input, field) {
-  const rawValue = input && typeof input === 'object' ? input[field] : input;
-  const value = Number(rawValue ?? 0);
+  const rawValue = input && typeof input === 'object' && !Array.isArray(input) ? input[field] : input;
 
-  if (!Number.isFinite(value)) {
+  if (typeof rawValue !== 'number' || !Number.isFinite(rawValue)) {
     throw new Error(`Telemetry field "${field}" must be a finite number.`);
   }
 
-  return value;
+  return rawValue;
 }
 
 function getNodeOperator(node) {

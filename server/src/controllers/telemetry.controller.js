@@ -4,19 +4,7 @@
  * active rules to evaluate it, and sends a live copy to every connected dashboard.
  */
 const Telemetry = require('../models/telemetry.model');
-const { broadcastTelemetry } = require('../ws/telemetryServer');
-const { processTelemetry: processLiveTelemetry } = require('../engine/liveRuleRegistry');
-
-const toBroadcastPayload = (input, savedRecord) => ({
-  ...input,
-  sensorId: input.sensorId || input.deviceId || input.metadata?.deviceId,
-  timestamp: savedRecord.timestamp,
-});
-
-const publishTelemetry = (telemetry) => {
-  broadcastTelemetry(telemetry);
-  processLiveTelemetry(telemetry);
-};
+const { publishTelemetry } = require('../services/telemetryStream.service');
 
 /**
  * Ingest IoT Telemetry Reading
@@ -38,6 +26,18 @@ const createTelemetry = async (req, res, next) => {
 
     const savedRecord = await Telemetry.create(telemetryData);
     publishTelemetry(toBroadcastPayload(req.body, savedRecord));
+
+    // Normalize to plain JavaScript object before publishing into central reactive stream
+    const plainRecord = typeof savedRecord.toObject === 'function'
+      ? savedRecord.toObject()
+      : savedRecord;
+
+    // Publish to the central reactive stream only after successful persistence
+    try {
+      publishTelemetry(plainRecord);
+    } catch (streamError) {
+      console.error('[TelemetryController] Failed to publish telemetry to stream:', streamError.message);
+    }
 
     return res.status(201).json({
       status: 'success',
