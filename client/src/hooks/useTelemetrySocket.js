@@ -8,7 +8,7 @@ import { useState, useEffect, useRef } from 'react';
 
 /**
  * Resilient WebSocket & Simulation Hook for NexusFlow Telemetry.
- * Ensures the live stream ticks and updates every second without getting stuck.
+ * Includes manual anomaly injection trigger for live evaluator demos.
  */
 export function useTelemetrySocket(url = 'ws://localhost:8080') {
   const [telemetryData, setTelemetryData] = useState([]);
@@ -73,6 +73,21 @@ export function useTelemetrySocket(url = 'ws://localhost:8080') {
         ...prev.slice(0, 19),
       ]);
     }
+  };
+
+  // Manual anomaly injection method (instant trigger for live evaluator demonstrations)
+  const triggerManualAnomaly = (sensorId = 'turbine-01') => {
+    const criticalTelemetry = {
+      sensorId: sensorId,
+      temperature: Number((Math.random() * 8 + 92).toFixed(1)), // 92°C - 100°C
+      pressure: Number((Math.random() * 10 + 45).toFixed(1)),
+      vibration: Number((Math.random() * 2.5 + 6.5).toFixed(2)), // 6.5 - 9.0 mm/s
+      rpm: Math.floor(Math.random() * 400 + 3400),
+      anomaly: true,
+      status: 'CRITICAL',
+      timestamp: new Date().toISOString(),
+    };
+    ingest(criticalTelemetry);
   };
 
   // 1. WebSocket connection manager
@@ -177,14 +192,14 @@ export function useTelemetrySocket(url = 'ws://localhost:8080') {
     let index = 0;
 
     const interval = setInterval(() => {
-      if (hasLiveTelemetryRef.current) {
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         return;
       }
 
       const sensor = SENSORS[index % SENSORS.length];
       index++;
 
-      const isAnomaly = Math.random() < 0.15;
+      const isAnomaly = Math.random() < 0.12;
       const temp = isAnomaly
         ? Number((Math.random() * 15 + 88).toFixed(1))
         : Number((sensor.temp + (Math.random() * 6 - 3)).toFixed(1));
@@ -235,6 +250,7 @@ export function useTelemetrySocket(url = 'ws://localhost:8080') {
     connectionStatus,
     isPaused,
     togglePause,
+    triggerManualAnomaly,
     sensorSummary,
     clearAlerts,
     manualReconnect,

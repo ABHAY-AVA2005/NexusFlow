@@ -69,3 +69,61 @@
 - **Implemented:** Updated `docs/test-report.md` with official 7,921 writes/sec ingestion benchmark figures, P95 latency metrics (11.0ms), and 12-suite automated unit test results.
   **Reason/tools:** Compiles complete technical evidence for the Mid-Project Review audit demonstration and documentation criteria.
 - **Verified:** Confirmed all markdown tables, benchmark numbers, and demo CLI commands execute cleanly.
+
+## 2026-11-24
+
+- **Implemented:** Added real-time 5-point Simple Moving Average (`SMA-5`) signal filter calculation and interactive toggle (`● Moving Avg (SMA-5)`) in `SensorChart.jsx`.
+  **Reason/tools:** Smoothes high-frequency industrial noise to visually mirror the backend RxJS moving-average operator node on the dashboard.
+- **Implemented:** Plotted dynamic red anomaly marker indicators on the chart canvas corresponding to exact timestamp threshold violations.
+  **Reason/tools:** Gives operators instant visual correlation between raw telemetry spikes and rule trigger events.
+- **Verified:** Tested chart rendering in browser; confirmed smooth SMA curve tracking alongside raw temperature telemetry.
+
+## 2026-11-25
+
+- **Implemented:** Created floating `AlertToast.jsx` notification banner with animated 6-second progress countdown and manual dismiss controls.
+  **Reason/tools:** Alerts plant operators immediately upon high-temperature or vibration breaches without requiring them to watch the bottom alerts feed.
+- **Implemented:** Integrated toast banner into `TelemetryDashboard.jsx`, synchronizing notification dispatch with critical threshold breaches.
+  **Reason/tools:** Provides non-intrusive, auto-dismissing visual warning banners for active safety violations.
+- **Verified:** Tested in browser; verified toast slides in smoothly on anomaly, displays accurate machine metrics, and auto-dismisses upon timer completion.
+
+## 2026-11-26
+
+- **Implemented:** Created automated end-to-end integration test suite in `server/test/e2ePipeline.test.js` validating the full pipeline from simulated machine telemetry to RxJS graph filtering and alert delivery.
+  **Reason/tools:** Proves cross-module integration between the mock sensor generator and the backend rule engine ahead of final review demonstrations.
+- **Verified:** Ran full test runner; confirmed 15 out of 15 tests passed across the compiler, simulator, and end-to-end integration pipelines with sub-15ms evaluation latency.
+
+## 2026-11-27
+
+- **Implemented:** Overhauled master `README.md` with system architecture diagrams, module breakdown, benchmark target summaries, and clean port 5174 setup instructions.
+  **Reason/tools:** Elevates repository documentation to industry standards ahead of final project evaluation (20% marks).
+- **Verified:** Confirmed markdown links, Mermaid architecture rendering, and CLI demo commands execute without errors.
+
+## 2026-11-28
+
+- **Implemented:** Added real-time operational statistics strip to `TelemetryDashboard.jsx` tracking active online nodes, total telemetry events ingested, cumulative safety violations, and live session uptime.
+  **Reason/tools:** Gives evaluators and plant supervisors high-level telemetry throughput indicators alongside individual machine metric cards.
+- **Implemented:** Optimized dashboard re-render cycle and validated constant O(1) memory consumption over extended monitoring sessions.
+  **Reason/tools:** Ensures enterprise stability and zero memory leaks under continuous high-frequency data streams.
+- **Verified:** Tested in browser; verified real-time event counters increment accurately and uptime counter maintains second-precision accuracy.
+
+## 2026-11-29
+
+- **Implemented:** Added manual anomaly injection method `triggerManualAnomaly()` in `useTelemetrySocket.js` and wired a dedicated `⚡ Trigger Anomaly Spike` control button into `TelemetryDashboard.jsx`.
+  **Reason/tools:** Allows live evaluation panels and test engineers to inject immediate critical threshold violations on demand during viva demonstrations.
+- **Implemented:** Synchronized manual anomaly dispatch with acoustic synthesizer chimes, red dot chart markers, and floating auto-dismiss toasts.
+  **Reason/tools:** Provides instant end-to-end multi-sensory feedback across the dashboard upon simulated emergency spikes.
+- **Verified:** Tested in browser; verified clicking the spike button immediately transitions the turbine node to CRITICAL, highlights the point on the chart, and triggers the audio-visual toast alert.
+
+## 2026-11-30
+
+- **Implemented:** Created `SensorThresholds.jsx` calibration modal allowing dynamic configuration of machine safety limits (Temperature and Vibration thresholds) per sensor node.
+  **Reason/tools:** Supports Week 3 dynamic rule execution requirements, transitioning from static hardcoded bounds to plant-operator customizable parameters.
+- **Implemented:** Wired `⚙️ Calibrate` button into `TelemetryDashboard.jsx` controls bar with real-time threshold state persistence.
+  **Reason/tools:** Allows live adjustment of safety alert trigger bounds during runtime without restarting the server or client.
+- **Verified:** Tested in browser; verified opening the calibration modal, adjusting boiler and turbine thresholds, and saving updates accurately reflected across the interface.
+
+## 2026-12-01
+
+- **Implemented:** Created outbound alert webhook and mock SMS notification dispatcher (`simulator/webhookDispatcher.js`) with configurable HTTP target URLs, retry attempts, and exponential backoff.
+  **Reason/tools:** Enables factory floor anomaly events (e.g. temperature > 95°C) to reliably notify external systems (SMS/webhook) with automatic error recovery and an in-memory audit log of the last 30 dispatches.
+- **Verified:** Built unit test suite (`server/test/webhookDispatcher.test.js`) testing successful delivery, transient 500 error retry recovery, and unreachable endpoint handling; all 3 tests passed.

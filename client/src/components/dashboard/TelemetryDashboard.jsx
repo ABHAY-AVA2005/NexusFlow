@@ -1,13 +1,10 @@
-/**
- * @module client/dashboard/TelemetryDashboard
- * @description Combines the dashboard's live metrics, trend charts, and alert list. It
- * owns the shared sensor history so all dashboard cards show the same recent readings.
- */
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { useTelemetrySocket } from '../../hooks/useTelemetrySocket';
 import MetricsCard from './MetricsCard';
 import SensorChart from './SensorChart';
 import AlertsPanel from './AlertsPanel';
+import AlertToast from './AlertToast';
+import SensorThresholds from './SensorThresholds';
 
 export default function TelemetryDashboard() {
   const {
@@ -16,12 +13,51 @@ export default function TelemetryDashboard() {
     connectionStatus,
     isPaused,
     togglePause,
-    manualReconnect,
+    triggerManualAnomaly,
     sensorSummary,
     clearAlerts,
   } = useTelemetrySocket();
 
+  const [activeToast, setActiveToast] = useState(null);
+  const [totalEvents, setTotalEvents] = useState(0);
+  const [uptime, setUptime] = useState(0);
+  const [isConfigOpen, setIsConfigOpen] = useState(false);
+
+  // Default calibrated safety thresholds per machine node
+  const [thresholds, setThresholds] = useState({
+    'turbine-01': { maxTemp: 85, maxVib: 5.5 },
+    'boiler-04': { maxTemp: 92, maxVib: 4.5 },
+    'pump-12': { maxTemp: 78, maxVib: 5.0 },
+    'conveyor-09': { maxTemp: 70, maxVib: 5.2 },
+  });
+
+  // Uptime session counter
+  useEffect(() => {
+    const timer = setInterval(() => setUptime((prev) => prev + 1), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Track total event count
+  useEffect(() => {
+    if (telemetryData.length > 0) {
+      setTotalEvents((prev) => prev + 1);
+    }
+  }, [telemetryData]);
+
+  // Trigger floating toast when a new critical alert is logged
+  useEffect(() => {
+    if (alerts.length > 0 && alerts[0].severity === 'HIGH') {
+      setActiveToast(alerts[0]);
+    }
+  }, [alerts.length]);
+
   const activeSensors = Object.keys(sensorSummary);
+
+  const formatUptime = (seconds) => {
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    return `${mins}m ${secs < 10 ? '0' : ''}${secs}s`;
+  };
 
   const getStatusBadge = () => {
     switch (connectionStatus) {
@@ -39,19 +75,68 @@ export default function TelemetryDashboard() {
 
   return (
     <div style={{ padding: '24px', background: '#07111f', minHeight: '100vh', color: '#e0e1dd' }}>
+      {/* Calibration Modal */}
+      {isConfigOpen && (
+        <SensorThresholds
+          thresholds={thresholds}
+          onSave={(newThresholds) => setThresholds(newThresholds)}
+          onClose={() => setIsConfigOpen(false)}
+        />
+      )}
+
+      {/* Floating Critical Alert Toast Banner */}
+      <AlertToast alert={activeToast} onDismiss={() => setActiveToast(null)} />
+
       {/* Top Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px', flexWrap: 'wrap', gap: '12px' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', flexWrap: 'wrap', gap: '12px' }}>
         <div>
           <h1 style={{ margin: 0, fontSize: '1.6rem', color: '#f8fafc', fontWeight: 'bold' }}>
             ⚡ NexusFlow Telemetry & Rule Monitor
           </h1>
           <p style={{ margin: '4px 0 0 0', color: '#64748b', fontSize: '0.85rem' }}>
-            Real-time IoT streaming pipeline & anomaly evaluation engine
+            Industrial IoT telemetry streaming pipeline & reactive rule compilation engine
           </p>
         </div>
 
         {/* Controls Bar */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          {/* Calibrate Thresholds Button */}
+          <button
+            onClick={() => setIsConfigOpen(true)}
+            style={{
+              background: '#1e293b',
+              color: '#38bdf8',
+              border: '1px solid #38bdf866',
+              borderRadius: '6px',
+              padding: '6px 12px',
+              fontSize: '0.8rem',
+              cursor: 'pointer',
+              fontWeight: '500',
+            }}
+          >
+            ⚙️ Calibrate
+          </button>
+
+          {/* Instant Anomaly Spike Trigger Button */}
+          <button
+            onClick={() => triggerManualAnomaly('turbine-01')}
+            style={{
+              background: '#ef444422',
+              color: '#f87171',
+              border: '1px solid #ef444488',
+              borderRadius: '6px',
+              padding: '6px 14px',
+              fontSize: '0.8rem',
+              cursor: 'pointer',
+              fontWeight: '600',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+            }}
+          >
+            <span>⚡</span> Trigger Anomaly Spike
+          </button>
+
           {/* Pause / Resume Button */}
           <button
             onClick={togglePause}
@@ -66,13 +151,11 @@ export default function TelemetryDashboard() {
               fontWeight: '500',
             }}
           >
-            {isPaused ? '▶ Resume Stream' : '⏸ Pause Stream'}
+            {isPaused ? '▶ Resume' : '⏸ Pause'}
           </button>
 
           {/* Connection State Badge */}
           <div
-            onClick={connectionStatus !== 'CONNECTED' ? manualReconnect : undefined}
-            title={connectionStatus !== 'CONNECTED' ? 'Click to reconnect' : ''}
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -82,7 +165,6 @@ export default function TelemetryDashboard() {
               border: `1px solid ${status.color}44`,
               padding: '6px 12px',
               borderRadius: '8px',
-              cursor: connectionStatus !== 'CONNECTED' ? 'pointer' : 'default',
             }}
           >
             <span
@@ -96,9 +178,43 @@ export default function TelemetryDashboard() {
             />
             <span style={{ color: status.color, fontWeight: '500' }}>{status.label}</span>
           </div>
+        </div>
+      </div>
 
-          <div style={{ background: '#1e293b', padding: '6px 12px', borderRadius: '8px', fontSize: '0.8rem' }}>
-            Active Machines: <strong style={{ color: '#38bdf8' }}>{activeSensors.length || 4}</strong>
+      {/* Session Telemetry Statistics Strip */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+          gap: '12px',
+          marginBottom: '20px',
+        }}
+      >
+        <div style={{ background: '#0d1b2a', border: '1px solid #1e293b', borderRadius: '8px', padding: '12px 16px' }}>
+          <span style={{ fontSize: '0.72rem', color: '#64748b' }}>Active Nodes</span>
+          <div style={{ fontSize: '1.15rem', fontWeight: 'bold', color: '#38bdf8' }}>
+            {activeSensors.length || 4} Machines Online
+          </div>
+        </div>
+
+        <div style={{ background: '#0d1b2a', border: '1px solid #1e293b', borderRadius: '8px', padding: '12px 16px' }}>
+          <span style={{ fontSize: '0.72rem', color: '#64748b' }}>Events Processed</span>
+          <div style={{ fontSize: '1.15rem', fontWeight: 'bold', color: '#f8fafc' }}>
+            {totalEvents.toLocaleString()} Telemetry Points
+          </div>
+        </div>
+
+        <div style={{ background: '#0d1b2a', border: '1px solid #1e293b', borderRadius: '8px', padding: '12px 16px' }}>
+          <span style={{ fontSize: '0.72rem', color: '#64748b' }}>Anomalies Flagged</span>
+          <div style={{ fontSize: '1.15rem', fontWeight: 'bold', color: alerts.length > 0 ? '#ef4444' : '#10b981' }}>
+            {alerts.length} Safety Violations
+          </div>
+        </div>
+
+        <div style={{ background: '#0d1b2a', border: '1px solid #1e293b', borderRadius: '8px', padding: '12px 16px' }}>
+          <span style={{ fontSize: '0.72rem', color: '#64748b' }}>Session Uptime</span>
+          <div style={{ fontSize: '1.15rem', fontWeight: 'bold', color: '#94a3b8' }}>
+            {formatUptime(uptime)}
           </div>
         </div>
       </div>
