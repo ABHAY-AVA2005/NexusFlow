@@ -157,6 +157,7 @@ const activateRule = (rule, options = {}) => {
     lastResult: null,
     executionCount: 0,
     alertCount: 0,
+    lastAlertAt: null,
     status: 'active',
     activatedAt: new Date()
   };
@@ -174,6 +175,7 @@ const activateRule = (rule, options = {}) => {
 
         if (result && result.alert) {
           registryEntry.alertCount += 1;
+          registryEntry.lastAlertAt = new Date();
         }
 
         if (typeof options.onResult === 'function') {
@@ -310,6 +312,7 @@ const getActiveRule = (graphId) => {
     scope: entry.scope,
     executionCount: entry.executionCount,
     alertCount: entry.alertCount,
+    lastAlertAt: entry.lastAlertAt,
     lastResult: entry.lastResult,
     activatedAt: entry.activatedAt
   };
@@ -330,6 +333,7 @@ const getActiveRules = () => {
         scope: entry.scope,
         executionCount: entry.executionCount,
         alertCount: entry.alertCount,
+        lastAlertAt: entry.lastAlertAt,
         lastResult: entry.lastResult,
         activatedAt: entry.activatedAt
       });

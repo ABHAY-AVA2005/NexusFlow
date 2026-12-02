@@ -23,6 +23,7 @@
 
 const Rule = require('../models/rule.model');
 const liveRuleRegistry = require('./liveRuleRegistry.service');
+const { createRuleLifecycleCallbacks } = require('./alert.service');
 
 /**
  * Hydrates all persisted active rules from MongoDB into the live in-memory registry.
@@ -89,8 +90,8 @@ const hydrateRules = async (options = {}) => {
         continue;
       }
 
-      // Step 2b: Call registry activation
-      const activationResult = liveRuleRegistry.activateRule(rule);
+      // Step 2b: Call registry activation with alert & error lifecycle callbacks
+      const activationResult = liveRuleRegistry.activateRule(rule, createRuleLifecycleCallbacks(rule));
 
       // Step 2c: Verify actual registry state post-activation
       // Do not count activation as successful merely because activateRule() did not throw

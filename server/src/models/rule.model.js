@@ -14,6 +14,20 @@ const { validateGraph, topologicalSort } = require('../compiler/graphCompiler');
 const ALLOWED_NODE_TYPES = ['source', 'math', 'filter', 'action'];
 
 /**
+ * Subdocument schema for React Flow node canvas coordinates.
+ */
+const ruleNodePositionSchema = new mongoose.Schema(
+  {
+    x: { type: Number },
+    y: { type: Number }
+  },
+  {
+    _id: false,
+    minimize: false
+  }
+);
+
+/**
  * Subdocument schema for individual visual rule nodes.
  */
 const ruleNodeSchema = new mongoose.Schema(
@@ -34,6 +48,14 @@ const ruleNodeSchema = new mongoose.Schema(
     config: {
       type: mongoose.Schema.Types.Mixed,
       default: () => ({})
+    },
+    position: {
+      type: ruleNodePositionSchema,
+      default: undefined
+    },
+    data: {
+      type: mongoose.Schema.Types.Mixed,
+      default: undefined
     }
   },
   {
@@ -60,6 +82,25 @@ const ruleEdgeSchema = new mongoose.Schema(
       type: String,
       required: [true, 'Edge target is required'],
       trim: true
+    },
+    sourceHandle: {
+      type: String,
+      trim: true,
+      default: undefined
+    },
+    targetHandle: {
+      type: String,
+      trim: true,
+      default: undefined
+    },
+    type: {
+      type: String,
+      trim: true,
+      default: undefined
+    },
+    animated: {
+      type: Boolean,
+      default: undefined
     }
   },
   {

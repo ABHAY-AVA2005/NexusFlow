@@ -18,9 +18,87 @@
  */
 
 const { Server } = require('socket.io');
+const config = require('../config/env');
 const { validateTelemetryData } = require('../validators/telemetryValidator');
 const Telemetry = require('../models/telemetry.model');
 const { publishTelemetry } = require('./telemetryStream.service');
+
+// ==========================================
+// Module State
+// ==========================================
+
+let _io = null;
+const _emittedAlertIds = new Set();
+const MAX_TRACKED_ALERT_IDS = 1000;
+
+const trackEmittedAlertId = (alertId) => {
+  if (_emittedAlertIds.has(alertId)) {
+    return false;
+  }
+  _emittedAlertIds.add(alertId);
+  if (_emittedAlertIds.size > MAX_TRACKED_ALERT_IDS) {
+    const oldest = _emittedAlertIds.values().next().value;
+    _emittedAlertIds.delete(oldest);
+  }
+  return true;
+};
+
+/**
+ * Broadcasts a newly persisted alert over Socket.IO (`alert:new`).
+ * Prevents duplicate emissions for the same alert ID and handles
+ * uninitialized or disconnected servers safely.
+ *
+ * @param {object} alertDoc - Persisted Alert document or plain object.
+ * @returns {boolean} True if broadcast was emitted; false if skipped or deduplicated.
+ */
+const emitAlert = (alertDoc) => {
+  if (!alertDoc || typeof alertDoc !== 'object') return false;
+
+  const alertId = String(alertDoc._id || alertDoc.id || '').trim();
+  if (!alertId) return false;
+
+  // Deduplicate alert:new broadcasts per alert ID
+  if (!trackEmittedAlertId(alertId)) {
+    return false;
+  }
+
+  if (!_io) {
+    return false;
+  }
+
+  const payload = {
+    status: 'success',
+    data: {
+      id: alertId,
+      graphId: alertDoc.graphId,
+      ruleName: alertDoc.ruleName,
+      deviceId: alertDoc.deviceId,
+      severity: alertDoc.severity,
+      message: alertDoc.message,
+      status: alertDoc.status,
+      triggeredValue: alertDoc.triggeredValue,
+      threshold: alertDoc.threshold,
+      timestamp: alertDoc.createdAt
+        ? new Date(alertDoc.createdAt).toISOString()
+        : (alertDoc.timestamp || new Date().toISOString())
+    }
+  };
+
+  try {
+    _io.emit('alert:new', payload);
+    return true;
+  } catch (err) {
+    console.error('[Socket.IO] Failed to emit alert:new:', err.message);
+    return false;
+  }
+};
+
+const getIO = () => _io;
+
+const clearSocketState = () => {
+  _io = null;
+  _emittedAlertIds.clear();
+};
 
 // ==========================================
 // Initialization
@@ -42,11 +120,24 @@ const initializeSocket = (httpServer) => {
   // cors: allows the same origin as Express so dashboard clients can connect.
   const io = new Server(httpServer, {
     cors: {
-      origin: process.env.CLIENT_URL || 'http://localhost:3000',
+      origin: config.clientUrl,
       methods: ['GET', 'POST'],
       credentials: true
     }
   });
+
+  _io = io;
+
+  const originalClose = io.close.bind(io);
+  io.close = async (...args) => {
+    try {
+      return await originalClose(...args);
+    } finally {
+      if (_io === io) {
+        _io = null;
+      }
+    }
+  };
 
   // Register connection-level event handlers.
   io.on('connection', (socket) => {
@@ -152,4 +243,9 @@ const initializeSocket = (httpServer) => {
   return io;
 };
 
-module.exports = { initializeSocket };
+module.exports = {
+  initializeSocket,
+  emitAlert,
+  getIO,
+  clearSocketState
+};

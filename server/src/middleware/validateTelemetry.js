@@ -8,7 +8,8 @@
  * The REST API behaviour is identical to the original implementation.
  */
 
-const { validateTelemetryData } = require('../validators/telemetryValidator');
+const config = require('../config/env');
+const { validateTelemetryData, validateTelemetryBatch } = require('../validators/telemetryValidator');
 
 const validateTelemetry = (req, res, next) => {
   const result = validateTelemetryData(req.body);
@@ -27,6 +28,33 @@ const validateTelemetry = (req, res, next) => {
   next();
 };
 
+const validateBulkTelemetry = (req, res, next) => {
+  const allowPartial =
+    req.query.partial === 'true' ||
+    Boolean(req.body && typeof req.body === 'object' && !Array.isArray(req.body) && req.body.allowPartial === true);
+
+  const result = validateTelemetryBatch(req.body, {
+    maxItems: config.telemetryBulkMaxItems
+  });
+
+  if (result.totalCount === 0 || result.validCount === 0 || (!allowPartial && !result.valid)) {
+    return res.status(400).json({
+      status: 'error',
+      message: result.message || 'Validation failed for bulk telemetry payload.',
+      errors: result.errors,
+      totalCount: result.totalCount,
+      validCount: result.validCount,
+      invalidCount: result.invalidCount
+    });
+  }
+
+  req.sanitizedTelemetryBatch = result.validRecords;
+  req.bulkValidationSummary = result;
+
+  next();
+};
+
 module.exports = {
-  validateTelemetry
+  validateTelemetry,
+  validateBulkTelemetry
 };
