@@ -1,0 +1,34 @@
+{
+  "timestamp": "2026-12-03T15:21:54.483Z",
+  "concurrentRules": 4,
+  "eventsProcessed": 2500,
+  "totalRuleEvaluations": 10000,
+  "batchSize": 100,
+  "totalDurationMs": 467.69,
+  "evaluationsPerSec": 21382,
+  "avgBatchLatencyMs": 18.689,
+  "p95BatchLatencyMs": 39.59,
+  "heapDeltaMB": 1.65,
+  "ruleBreakdown": [
+    {
+      "id": "rule-turbine-overheat",
+      "name": "Turbine Thermal Guard",
+      "alertsTriggered": 601
+    },
+    {
+      "id": "rule-boiler-pressure",
+      "name": "Boiler Pressure Surge",
+      "alertsTriggered": 377
+    },
+    {
+      "id": "rule-pump-vibration",
+      "name": "Pump Vibration Anomaly",
+      "alertsTriggered": 601
+    },
+    {
+      "id": "rule-thermal-drift",
+      "name": "Adjusted Thermal Drift",
+      "alertsTriggered": 601
+    }
+  ]
+}
