@@ -6,6 +6,8 @@ import AlertsPanel from './AlertsPanel';
 import AlertToast from './AlertToast';
 import SensorThresholds from './SensorThresholds';
 
+const MACHINE_IDS = ['turbine-01', 'boiler-04', 'pump-12', 'conveyor-09'];
+
 export default function TelemetryDashboard() {
   const {
     telemetryData,
@@ -22,6 +24,7 @@ export default function TelemetryDashboard() {
   const [totalEvents, setTotalEvents] = useState(0);
   const [uptime, setUptime] = useState(0);
   const [isConfigOpen, setIsConfigOpen] = useState(false);
+  const [selectedSensor, setSelectedSensor] = useState('ALL');
 
   // Default calibrated safety thresholds per machine node
   const [thresholds, setThresholds] = useState({
@@ -52,6 +55,16 @@ export default function TelemetryDashboard() {
   }, [alerts.length]);
 
   const activeSensors = Object.keys(sensorSummary);
+
+  const visibleTelemetry =
+    selectedSensor === 'ALL'
+      ? telemetryData
+      : telemetryData.filter((item) => item.sensorId === selectedSensor);
+
+  const visibleAlerts =
+    selectedSensor === 'ALL'
+      ? alerts
+      : alerts.filter((alert) => alert.sensorId === selectedSensor);
 
   const formatUptime = (seconds) => {
     const mins = Math.floor(seconds / 60);
@@ -119,7 +132,8 @@ export default function TelemetryDashboard() {
 
           {/* Instant Anomaly Spike Trigger Button */}
           <button
-            onClick={() => triggerManualAnomaly('turbine-01')}
+            onClick={() => triggerManualAnomaly(selectedSensor === 'ALL' ? 'turbine-01' : selectedSensor)}
+            title="Inject an immediate critical temperature spike for live demonstration"
             style={{
               background: '#ef444422',
               color: '#f87171',
@@ -151,7 +165,7 @@ export default function TelemetryDashboard() {
               fontWeight: '500',
             }}
           >
-            {isPaused ? '▶ Resume' : '⏸ Pause'}
+            {isPaused ? '▶ Resume Stream' : '⏸ Pause Stream'}
           </button>
 
           {/* Connection State Badge */}
@@ -220,13 +234,13 @@ export default function TelemetryDashboard() {
       </div>
 
       {/* Metrics Grid */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '16px', marginBottom: '24px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '16px', marginBottom: '20px' }}>
         {activeSensors.length > 0 ? (
           activeSensors.map((id) => (
             <MetricsCard key={id} sensorId={id} data={sensorSummary[id]} />
           ))
         ) : (
-          ['turbine-01', 'boiler-04', 'pump-12', 'conveyor-09'].map((id) => (
+          MACHINE_IDS.map((id) => (
             <MetricsCard
               key={id}
               sensorId={id}
@@ -243,10 +257,36 @@ export default function TelemetryDashboard() {
         )}
       </div>
 
+      {/* Machine Focus Filter Bar */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '16px', flexWrap: 'wrap' }}>
+        <span style={{ fontSize: '0.78rem', color: '#94a3b8', fontWeight: '600' }}>Focus Node:</span>
+        {['ALL', ...MACHINE_IDS].map((id) => {
+          const isActive = selectedSensor === id;
+          return (
+            <button
+              key={id}
+              onClick={() => setSelectedSensor(id)}
+              style={{
+                background: isActive ? '#38bdf822' : '#0d1b2a',
+                color: isActive ? '#38bdf8' : '#94a3b8',
+                border: `1px solid ${isActive ? '#38bdf8' : '#1e293b'}`,
+                borderRadius: '999px',
+                padding: '4px 12px',
+                fontSize: '0.75rem',
+                cursor: 'pointer',
+                fontWeight: isActive ? '600' : '400',
+              }}
+            >
+              {id === 'ALL' ? 'All Machines' : id}
+            </button>
+          );
+        })}
+      </div>
+
       {/* Live Stream Chart & Alerts Layout */}
       <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '20px', flexWrap: 'wrap' }}>
-        <SensorChart data={telemetryData} />
-        <AlertsPanel alerts={alerts} onClear={clearAlerts} />
+        <SensorChart data={visibleTelemetry} />
+        <AlertsPanel alerts={visibleAlerts} onClear={clearAlerts} />
       </div>
     </div>
   );

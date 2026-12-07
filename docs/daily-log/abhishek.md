@@ -145,3 +145,9 @@
 - **Implemented:** Authored the consolidated `docs/final-audit-report.md` documenting ingestion throughput (7,921 writes/sec, 11ms P95), multi-rule RxJS concurrency stress results (27,539 evals/sec, 24.47ms P95 batch latency, 6.78 MB heap delta), webhook alerting architecture, and frontend resilience.
   **Reason/tools:** Provides formal audit evidence linking `simulator/load-test-report.json`, `simulator/rule-stress-report.json`, and all QA test suites for final project evaluation.
 - **Verified:** Cross-checked all benchmark figures and confirmed 23/23 automated tests pass across all 5 QA suites.
+
+## 2026-12-05
+
+- **Implemented:** Added an interactive Machine Focus Filter bar (`All Machines`, `turbine-01`, `boiler-04`, `pump-12`, `conveyor-09`) in `client/src/components/dashboard/TelemetryDashboard.jsx` to isolate per-machine telemetry in `SensorChart` and `AlertsPanel`.
+  **Reason/tools:** Enables plant managers and evaluators to inspect individual industrial nodes and trigger targeted anomaly spikes during live demonstrations.
+- **Verified:** Verified chart/alert filtering and manual anomaly injection for individual sensors on the Vite dev server (`http://localhost:5174/`).
