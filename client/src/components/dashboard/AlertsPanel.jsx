@@ -110,7 +110,31 @@ export default function AlertsPanel({ alerts, onClear }) {
     a.click();
     URL.revokeObjectURL(url);
   };
-
+  const exportAlertsCsv = () => {
+    if (alerts.length === 0) return;
+    const headers = ['ID', 'Timestamp', 'Sensor', 'Severity', 'Message', 'WebhookStatus'];
+    const escapeCsv = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    const rows = alerts.map((a) =>
+      [
+        a.id,
+        a.timestamp,
+        a.sensorId,
+        a.severity || 'HIGH',
+        a.message,
+        dispatchStatus[a.id]?.label || 'Not dispatched',
+      ]
+        .map(escapeCsv)
+        .join(',')
+    );
+    const csvContent = [headers.join(','), ...rows].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `nexusflow-alerts-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
   const criticalAlerts = alerts.filter((a) => a.severity === 'HIGH');
   const filteredAlerts = filter === 'CRITICAL' ? criticalAlerts : alerts;
 
@@ -128,6 +152,7 @@ export default function AlertsPanel({ alerts, onClear }) {
         maxHeight: '400px',
         boxShadow: '0 4px 20px rgba(0,0,0,0.3)',
       }}
+      
     >
       {/* Top Header, Webhook & Sound Toggles */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', gap: '8px', flexWrap: 'wrap' }}>
@@ -237,7 +262,23 @@ export default function AlertsPanel({ alerts, onClear }) {
               📥 Export
             </button>
           )}
-
+          {alerts.length > 0 && (
+            <button
+              onClick={exportAlertsCsv}
+              title="Export alert history to CSV"
+              style={{
+                background: 'transparent',
+                border: '1px solid #334155',
+                color: '#10b981',
+                borderRadius: '6px',
+                padding: '3px 8px',
+                fontSize: '0.72rem',
+                cursor: 'pointer',
+              }}
+            >
+              📊 CSV
+            </button>
+          )}
           {alerts.length > 0 && (
             <button
               onClick={() => {

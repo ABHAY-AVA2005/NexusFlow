@@ -157,3 +157,9 @@
 - **Implemented:** Created the unified final audit verification script (`simulator/runAllAudits.js`) and added `"audit": "node runAllAudits.js"` to `simulator/package.json`.
   **Reason/tools:** Orchestrates Gate 1 (5,000+ writes/sec load benchmark), Gate 2 (multi-rule RxJS concurrency stress test), and Gate 3 (full `server/test/*.test.js` QA suite) from a single demo command for final project evaluation.
 - **Verified:** Verified `loadTest.js --dry-run --duration 2` (6,796 writes/sec) and confirmed unified audit runner execution flow.
+
+## 2026-12-07
+
+- **Implemented:** Added CSV incident export (`📊 CSV` button with RFC-safe cell escaping) in `client/src/components/dashboard/AlertsPanel.jsx` and authored `docs/FINAL_PRESENTATION_GUIDE.md` covering the 5-minute evaluation walkthrough and viva Q&A.
+  **Reason/tools:** Enables plant operators to download spreadsheet-ready anomaly/webhook logs alongside JSON exports and prepares the team for the final Dec 12 presentation.
+- **Verified:** Checked `📊 CSV` export trigger and reviewed demo commands on `http://localhost:5174/`.
