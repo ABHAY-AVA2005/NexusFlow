@@ -151,3 +151,9 @@
 - **Implemented:** Added an interactive Machine Focus Filter bar (`All Machines`, `turbine-01`, `boiler-04`, `pump-12`, `conveyor-09`) in `client/src/components/dashboard/TelemetryDashboard.jsx` to isolate per-machine telemetry in `SensorChart` and `AlertsPanel`.
   **Reason/tools:** Enables plant managers and evaluators to inspect individual industrial nodes and trigger targeted anomaly spikes during live demonstrations.
 - **Verified:** Verified chart/alert filtering and manual anomaly injection for individual sensors on the Vite dev server (`http://localhost:5174/`).
+
+## 2026-12-06
+
+- **Implemented:** Created the unified final audit verification script (`simulator/runAllAudits.js`) and added `"audit": "node runAllAudits.js"` to `simulator/package.json`.
+  **Reason/tools:** Orchestrates Gate 1 (5,000+ writes/sec load benchmark), Gate 2 (multi-rule RxJS concurrency stress test), and Gate 3 (full `server/test/*.test.js` QA suite) from a single demo command for final project evaluation.
+- **Verified:** Verified `loadTest.js --dry-run --duration 2` (6,796 writes/sec) and confirmed unified audit runner execution flow.

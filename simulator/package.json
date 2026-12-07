@@ -5,6 +5,7 @@
   "scripts": {
     "start": "node simulator.js",
     "dev": "node --watch simulator.js",
-    "load-test": "node loadTest.js"
+    "load-test": "node loadTest.js",
+    "audit": "node runAllAudits.js"
   }
 }
