@@ -163,3 +163,9 @@
 - **Implemented:** Added CSV incident export (`📊 CSV` button with RFC-safe cell escaping) in `client/src/components/dashboard/AlertsPanel.jsx` and authored `docs/FINAL_PRESENTATION_GUIDE.md` covering the 5-minute evaluation walkthrough and viva Q&A.
   **Reason/tools:** Enables plant operators to download spreadsheet-ready anomaly/webhook logs alongside JSON exports and prepares the team for the final Dec 12 presentation.
 - **Verified:** Checked `📊 CSV` export trigger and reviewed demo commands on `http://localhost:5174/`.
+
+## 2026-12-08
+
+- **Implemented:** Added live simulator operating profile switching (`normal`, `stress`, `boiler_focus`) in `client/src/hooks/useTelemetrySocket.js` and a profile selector dropdown in `client/src/components/dashboard/TelemetryDashboard.jsx`.
+  **Reason/tools:** Mirrors the CLI simulator profiles inside the browser UI so evaluators can trigger high-frequency anomaly bursts (40% spikes at 600ms) or isolate `boiler-04` directly from the dashboard.
+- **Verified:** Tested profile transitions (`Normal` -> `Stress` -> `Boiler-04 Focus`) on the live Vite dev server (`http://localhost:5174/`).

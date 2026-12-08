@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 
 /**
  * Resilient WebSocket & Simulation Hook for NexusFlow Telemetry.
- * Includes manual anomaly injection trigger for live evaluator demos.
+ * Includes manual anomaly injection trigger and live operating profiles.
  */
 export function useTelemetrySocket(url = 'ws://localhost:5000') {
   const [telemetryData, setTelemetryData] = useState([]);
@@ -11,6 +11,7 @@ export function useTelemetrySocket(url = 'ws://localhost:5000') {
   const [connectionStatus, setConnectionStatus] = useState('SIMULATED');
   const [isPaused, setIsPaused] = useState(false);
   const [sensorSummary, setSensorSummary] = useState({});
+  const [simProfile, setSimProfile] = useState('normal'); // 'normal' | 'stress' | 'boiler_focus'
 
   const wsRef = useRef(null);
   const isPausedRef = useRef(isPaused);
@@ -129,14 +130,26 @@ export function useTelemetrySocket(url = 'ws://localhost:5000') {
     };
   }, [url]);
 
-  // 2. Stable simulation stream: emits every 1000ms whenever WebSocket is offline
+  // 2. Stable simulation stream: emits based on selected simProfile whenever WebSocket is offline
   useEffect(() => {
+    const PROFILE_CONFIG = {
+      normal: { anomalyRate: 0.08, intervalMs: 1000 },
+      stress: { anomalyRate: 0.40, intervalMs: 600 },
+      boiler_focus: { anomalyRate: 0.25, intervalMs: 800, focusSensorId: 'boiler-04' },
+    };
+
+    const activeCfg = PROFILE_CONFIG[simProfile] || PROFILE_CONFIG.normal;
+
     const SENSORS = [
       { id: 'turbine-01', temp: 74, press: 30, vib: 2.2, rpm: 2950 },
       { id: 'boiler-04', temp: 80, press: 45, vib: 1.8, rpm: 0 },
       { id: 'pump-12', temp: 66, press: 28, vib: 3.4, rpm: 1750 },
       { id: 'conveyor-09', temp: 58, press: 15, vib: 4.1, rpm: 850 },
     ];
+
+    const activeSensors = activeCfg.focusSensorId
+      ? SENSORS.filter((s) => s.id === activeCfg.focusSensorId)
+      : SENSORS;
 
     let index = 0;
 
@@ -145,10 +158,10 @@ export function useTelemetrySocket(url = 'ws://localhost:5000') {
         return;
       }
 
-      const sensor = SENSORS[index % SENSORS.length];
+      const sensor = activeSensors[index % activeSensors.length];
       index++;
 
-      const isAnomaly = Math.random() < 0.12;
+      const isAnomaly = Math.random() < activeCfg.anomalyRate;
       const temp = isAnomaly
         ? Number((Math.random() * 15 + 88).toFixed(1))
         : Number((sensor.temp + (Math.random() * 6 - 3)).toFixed(1));
@@ -168,10 +181,10 @@ export function useTelemetrySocket(url = 'ws://localhost:5000') {
         status: isAnomaly ? 'CRITICAL' : temp > 82 ? 'WARNING' : 'OPTIMAL',
         timestamp: new Date().toISOString(),
       });
-    }, 1000);
+    }, activeCfg.intervalMs);
 
     return () => clearInterval(interval);
-  }, []);
+  }, [simProfile]);
 
   const togglePause = () => setIsPaused((prev) => !prev);
   const clearAlerts = () => setAlerts([]);
@@ -186,5 +199,7 @@ export function useTelemetrySocket(url = 'ws://localhost:5000') {
     triggerManualAnomaly,
     sensorSummary,
     clearAlerts,
+    simProfile,
+    setSimProfile,
   };
 }

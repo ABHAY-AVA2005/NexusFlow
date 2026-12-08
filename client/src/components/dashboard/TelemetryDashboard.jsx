@@ -18,6 +18,8 @@ export default function TelemetryDashboard() {
     triggerManualAnomaly,
     sensorSummary,
     clearAlerts,
+    simProfile,
+    setSimProfile,
   } = useTelemetrySocket();
 
   const [activeToast, setActiveToast] = useState(null);
@@ -126,7 +128,25 @@ export default function TelemetryDashboard() {
               cursor: 'pointer',
               fontWeight: '500',
             }}
+          > <select
+            value={simProfile}
+            onChange={(e) => setSimProfile(e.target.value)}
+            title="Switch live telemetry simulation operating profile"
+            style={{
+              background: '#0d1b2a',
+              color: simProfile === 'stress' ? '#f87171' : '#e2e8f0',
+              border: `1px solid ${simProfile === 'stress' ? '#ef444466' : '#334155'}`,
+              borderRadius: '6px',
+              padding: '6px 10px',
+              fontSize: '0.8rem',
+              cursor: 'pointer',
+              fontWeight: '500',
+            }}
           >
+            <option value="normal">🟢 Profile: Normal</option>
+            <option value="stress">🔥 Profile: Stress (40% Spikes)</option>
+            <option value="boiler_focus">🏭 Profile: Boiler-04 Focus</option>
+          </select>
             ⚙️ Calibrate
           </button>
 
