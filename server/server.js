@@ -12,13 +12,17 @@ const http = require('http');
 const mongoose = require('mongoose');
 const config = require('./src/config/env');
 const connectDB = require('./src/config/db');
+const initDb = require('./src/config/initDb');
 const healthRoutes = require('./src/routes/health.routes');
 const telemetryRoutes = require('./src/routes/telemetry.routes');
 const ruleRoutes = require('./src/routes/rule.routes');
+const alertRoutes = require('./src/routes/alert.routes');
 const { notFoundHandler, errorHandler } = require('./src/middleware/errorHandler');
 const { initializeSocket } = require('./src/services/socketManager');
 const { hydrateRules } = require('./src/services/ruleHydration.service');
 const liveRuleRegistry = require('./src/services/liveRuleRegistry.service');
+const { telemetryBatcher } = require('./src/services/telemetryBatcher.service');
+const { flushPendingAlerts } = require('./src/services/alert.service');
 
 // Initialize Express application
 const app = express();
@@ -34,10 +38,10 @@ app.use(cors({
 }));
 
 // Parse incoming JSON payloads
-app.use(express.json());
+app.use(express.json({ limit: config.jsonBodyLimit }));
 
 // Parse incoming URL-encoded bodies
-app.use(express.urlencoded({ extended: true }));
+app.use(express.urlencoded({ extended: true, limit: config.jsonBodyLimit }));
 
 // ==========================================
 // Routes Configuration
@@ -62,6 +66,9 @@ app.use('/api/telemetry', telemetryRoutes);
 // Visual Rule CRUD and Lifecycle API endpoint (/api/rules)
 app.use('/api/rules', ruleRoutes);
 
+// Alert History and Lifecycle API endpoint (/api/alerts)
+app.use('/api/alerts', alertRoutes);
+
 // ==========================================
 // Error Handling Middleware
 // ==========================================
@@ -84,6 +91,9 @@ const startServer = async () => {
   try {
     // Connect to MongoDB before starting the HTTP server
     await connectDB();
+
+    // Ensure required Time-Series collections and indexes exist
+    await initDb();
 
     // Hydrate persisted active rules into memory before accepting incoming traffic
     await hydrateRules();
@@ -150,7 +160,15 @@ const gracefulShutdown = async (signal) => {
       console.log('HTTP server closed.');
     }
 
-    // Step 2: Clean up live rule registry subscriptions synchronously
+    // Step 2: Flush and shut down RxJS telemetry batcher before closing MongoDB
+    try {
+      await telemetryBatcher.shutdown();
+      console.log('Telemetry batcher flushed and closed.');
+    } catch (batchErr) {
+      console.error(`Error shutting down telemetry batcher: ${batchErr.message}`);
+    }
+
+    // Step 3: Clean up live rule registry subscriptions synchronously
     try {
       liveRuleRegistry.clearRegistry();
       console.log('Live rule registry subscriptions cleaned up.');
@@ -158,7 +176,14 @@ const gracefulShutdown = async (signal) => {
       console.error(`Error clearing live rule registry during shutdown: ${registryErr.message}`);
     }
 
-    // Step 3: Close MongoDB connection gracefully
+    // Step 3b: Wait for any in-flight alert persistence/notifications
+    try {
+      await flushPendingAlerts();
+    } catch (alertErr) {
+      console.error(`Error flushing pending alerts during shutdown: ${alertErr.message}`);
+    }
+
+    // Step 4: Close MongoDB connection gracefully
     try {
       if (mongoose.connection && mongoose.connection.readyState !== 0) {
         await mongoose.connection.close();

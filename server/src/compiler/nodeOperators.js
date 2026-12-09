@@ -6,6 +6,32 @@
  */
 const { filter, map } = require('rxjs/operators');
 
+const ALLOWED_SEVERITIES = new Set(['info', 'warning', 'critical']);
+
+function requireField(node, config) {
+  if (typeof config.field !== 'string' || !config.field.trim()) {
+    throw new Error(`Node ${node.id} (${node.type}) requires a non-empty string config.field.`);
+  }
+  return config.field.trim();
+}
+
+function parseFiniteConfigNumber(rawValue, errorMessage) {
+  if (
+    rawValue === null ||
+    rawValue === '' ||
+    typeof rawValue === 'boolean' ||
+    Array.isArray(rawValue) ||
+    typeof rawValue === 'object'
+  ) {
+    throw new Error(errorMessage);
+  }
+  const num = Number(rawValue);
+  if (!Number.isFinite(num)) {
+    throw new Error(errorMessage);
+  }
+  return num;
+}
+
 function getNumericValue(input, field) {
   const rawValue = input && typeof input === 'object' && !Array.isArray(input) ? input[field] : input;
 
@@ -18,17 +44,16 @@ function getNumericValue(input, field) {
 
 function getNodeOperator(node) {
   const config = node.config || {};
-  const field = config.field || 'value';
 
   if (node.type === 'source') {
     return map((record) => record);
   }
 
   if (node.type === 'math') {
-    const factor = Number(config.factor ?? 1);
-    if (!Number.isFinite(factor)) {
-      throw new Error(`Node ${node.id} requires a finite math factor.`);
-    }
+    const field = requireField(node, config);
+    const factor = config.factor === undefined
+      ? 1
+      : parseFiniteConfigNumber(config.factor, `Node ${node.id} requires a finite math factor.`);
 
     return map((input) => {
       const value = getNumericValue(input, field);
@@ -40,10 +65,15 @@ function getNodeOperator(node) {
   }
 
   if (node.type === 'filter') {
-    const minimum = config.minimum === undefined ? Number.NEGATIVE_INFINITY : Number(config.minimum);
-    const maximum = config.maximum === undefined ? Number.POSITIVE_INFINITY : Number(config.maximum);
+    const field = requireField(node, config);
+    const minimum = config.minimum === undefined
+      ? Number.NEGATIVE_INFINITY
+      : parseFiniteConfigNumber(config.minimum, `Node ${node.id} requires a valid filter range.`);
+    const maximum = config.maximum === undefined
+      ? Number.POSITIVE_INFINITY
+      : parseFiniteConfigNumber(config.maximum, `Node ${node.id} requires a valid filter range.`);
 
-    if (Number.isNaN(minimum) || Number.isNaN(maximum) || minimum > maximum) {
+    if (minimum > maximum) {
       throw new Error(`Node ${node.id} requires a valid filter range.`);
     }
 
@@ -54,20 +84,26 @@ function getNodeOperator(node) {
   }
 
   if (node.type === 'action') {
-    const threshold = config.threshold === undefined ? undefined : Number(config.threshold);
-    if (threshold !== undefined && !Number.isFinite(threshold)) {
-      throw new Error(`Node ${node.id} requires a finite action threshold.`);
-    }
+    const field = requireField(node, config);
+    const threshold = config.threshold === undefined
+      ? undefined
+      : parseFiniteConfigNumber(config.threshold, `Node ${node.id} requires a finite action threshold.`);
 
     return map((input) => {
       const value = getNumericValue(input, field);
       const alert = threshold === undefined || value >= threshold;
+      const severity = ALLOWED_SEVERITIES.has(config.severity) ? config.severity : 'warning';
 
       return {
         ...input,
         alert,
         ...(alert && threshold !== undefined ? { threshold } : {}),
-        ...(alert ? { message: config.message || (threshold === undefined ? 'Action triggered' : 'Threshold exceeded') } : {}),
+        ...(alert ? {
+          message: config.message || (threshold === undefined ? 'Action triggered' : 'Threshold exceeded'),
+          severity,
+          triggeredField: field,
+          triggeredValue: value
+        } : {}),
       };
     });
   }

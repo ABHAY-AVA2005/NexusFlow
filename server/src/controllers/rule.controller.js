@@ -15,6 +15,7 @@
 
 const Rule = require('../models/rule.model');
 const liveRuleRegistry = require('../services/liveRuleRegistry.service');
+const { createRuleLifecycleCallbacks } = require('../services/alert.service');
 
 /**
  * Creates a new visual rule in MongoDB.
@@ -309,10 +310,10 @@ const activateRuleHandler = async (req, res, next) => {
       });
     }
 
-    // Step 1: Activate rule in memory
+    // Step 1: Activate rule in memory with alert & error lifecycle hooks
     let activationSummary;
     try {
-      activationSummary = liveRuleRegistry.activateRule(rule);
+      activationSummary = liveRuleRegistry.activateRule(rule, createRuleLifecycleCallbacks(rule));
       if (activationSummary === false || (activationSummary && activationSummary.activated === false)) {
         return res.status(400).json({
           status: 'error',
@@ -393,7 +394,7 @@ const deactivateRuleHandler = async (req, res, next) => {
       // Compensating action: If the rule was live, restore its subscription to preserve state alignment
       if (wasLiveInRegistry) {
         try {
-          const activationResult = liveRuleRegistry.activateRule(rule);
+          const activationResult = liveRuleRegistry.activateRule(rule, createRuleLifecycleCallbacks(rule));
           const isNowActive = activationResult !== false &&
                               (activationResult == null || activationResult.activated !== false) &&
                               liveRuleRegistry.isRuleActive(graphId);
@@ -522,7 +523,7 @@ const deleteRule = async (req, res, next) => {
           }
 
           if (docStillExists) {
-            const activationResult = liveRuleRegistry.activateRule(rule);
+            const activationResult = liveRuleRegistry.activateRule(rule, createRuleLifecycleCallbacks(rule));
             const isNowActive = activationResult !== false &&
                                 (activationResult == null || activationResult.activated !== false) &&
                                 liveRuleRegistry.isRuleActive(graphId);

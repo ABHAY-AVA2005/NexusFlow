@@ -154,4 +154,103 @@ const validateTelemetryData = (data) => {
   };
 };
 
-module.exports = { validateTelemetryData };
+/**
+ * Validates a bulk telemetry payload (either a raw array of readings or { records: [...] }).
+ *
+ * @param {Array|object} payload - Raw bulk request body.
+ * @param {object} [options={}]
+ * @param {number} [options.maxItems=5000] - Maximum allowed records per bulk request.
+ * @param {number} [options.maxErrorDetails=50] - Maximum item error entries to include in response.
+ * @returns {{
+ *   valid: boolean,
+ *   message: string|null,
+ *   errors: Array<{ index: number, errors: string[] }>,
+ *   validRecords: object[],
+ *   totalCount: number,
+ *   validCount: number,
+ *   invalidCount: number
+ * }}
+ */
+const validateTelemetryBatch = (payload, options = {}) => {
+  const maxItems = Number.isFinite(options.maxItems) && options.maxItems > 0
+    ? options.maxItems
+    : 5000;
+  const maxErrorDetails = Number.isFinite(options.maxErrorDetails) && options.maxErrorDetails > 0
+    ? options.maxErrorDetails
+    : 50;
+
+  let records;
+  if (Array.isArray(payload)) {
+    records = payload;
+  } else if (payload && typeof payload === 'object' && Array.isArray(payload.records)) {
+    records = payload.records;
+  } else {
+    return {
+      valid: false,
+      message: 'Bulk payload must be a non-empty JSON array or an object with a "records" array.',
+      errors: [],
+      validRecords: [],
+      totalCount: 0,
+      validCount: 0,
+      invalidCount: 0
+    };
+  }
+
+  if (records.length === 0) {
+    return {
+      valid: false,
+      message: 'Bulk payload must contain at least 1 telemetry record.',
+      errors: [],
+      validRecords: [],
+      totalCount: 0,
+      validCount: 0,
+      invalidCount: 0
+    };
+  }
+
+  if (records.length > maxItems) {
+    return {
+      valid: false,
+      message: `Bulk payload exceeds maximum batch limit of ${maxItems} records (received ${records.length}).`,
+      errors: [],
+      validRecords: [],
+      totalCount: records.length,
+      validCount: 0,
+      invalidCount: records.length
+    };
+  }
+
+  const validRecords = [];
+  const errors = [];
+  let invalidCount = 0;
+
+  for (let i = 0; i < records.length; i += 1) {
+    const result = validateTelemetryData(records[i]);
+    if (result.valid) {
+      validRecords.push(result.sanitized);
+    } else {
+      invalidCount += 1;
+      if (errors.length < maxErrorDetails) {
+        errors.push({ index: i, errors: result.errors });
+      }
+    }
+  }
+
+  return {
+    valid: invalidCount === 0,
+    message: invalidCount === 0
+      ? null
+      : `Validation failed for ${invalidCount} of ${records.length} telemetry record(s).`,
+    errors,
+    validRecords,
+    totalCount: records.length,
+    validCount: validRecords.length,
+    invalidCount
+  };
+};
+
+module.exports = {
+  validateTelemetryData,
+  validateTelemetryBatch,
+  isValidNumber
+};
