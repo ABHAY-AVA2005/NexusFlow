@@ -169,3 +169,9 @@
 - **Implemented:** Added live simulator operating profile switching (`normal`, `stress`, `boiler_focus`) in `client/src/hooks/useTelemetrySocket.js` and a profile selector dropdown in `client/src/components/dashboard/TelemetryDashboard.jsx`.
   **Reason/tools:** Mirrors the CLI simulator profiles inside the browser UI so evaluators can trigger high-frequency anomaly bursts (40% spikes at 600ms) or isolate `boiler-04` directly from the dashboard.
 - **Verified:** Tested profile transitions (`Normal` -> `Stress` -> `Boiler-04 Focus`) on the live Vite dev server (`http://localhost:5174/`).
+
+## 2026-12-09
+
+- **Implemented:** Connected calibrated per-machine safety thresholds and interactive click-to-focus selection into `client/src/components/dashboard/MetricsCard.jsx` and `TelemetryDashboard.jsx`.
+  **Reason/tools:** Ensures live card status indicators (`CRITICAL`/`WARNING`/`OPTIMAL`) reflect dynamic threshold calibrations from `SensorThresholds.jsx` and lets operators click any machine card to filter the chart and alerts feed.
+- **Verified:** Tested threshold calibration updates and card click-to-focus toggling on `http://localhost:5174/`.

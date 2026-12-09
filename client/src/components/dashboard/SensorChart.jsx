@@ -16,7 +16,7 @@ export default function SensorChart({ data }) {
   const [showTemp, setShowTemp] = useState(true);
   const [showSMA, setShowSMA] = useState(true); // 5-point Simple Moving Average
   const [showVib, setShowVib] = useState(true);
-  const [showPress, setShowPress] = useState(true);
+  const [showPress, setShowPress] = useState(false);
 
   // Compute 5-point Simple Moving Average & Alert Markers
   const enrichedData = useMemo(() => {
@@ -160,21 +160,7 @@ export default function SensorChart({ data }) {
 
             <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
             <XAxis dataKey="time" stroke="#64748b" tick={{ fontSize: 11 }} />
-            <YAxis
-              yAxisId="measurements"
-              stroke="#64748b"
-              tick={{ fontSize: 11 }}
-              domain={[0, 115]}
-              label={{ value: '°C / mm/s', angle: -90, position: 'insideLeft', fill: '#64748b', fontSize: 10 }}
-            />
-            <YAxis
-              yAxisId="pressure"
-              orientation="right"
-              stroke="#fbbf24"
-              tick={{ fontSize: 11, fill: '#fbbf24' }}
-              domain={[0, 80]}
-              label={{ value: 'PSI', angle: 90, position: 'insideRight', fill: '#fbbf24', fontSize: 10 }}
-            />
+            <YAxis stroke="#64748b" tick={{ fontSize: 11 }} domain={[0, 115]} />
             <Tooltip
               contentStyle={{
                 backgroundColor: '#1b263b',
@@ -196,7 +182,6 @@ export default function SensorChart({ data }) {
             {/* Raw Temperature Area */}
             {showTemp && (
               <Area
-                yAxisId="measurements"
                 type="monotone"
                 dataKey="temperature"
                 name="Raw Temperature"
@@ -235,7 +220,6 @@ export default function SensorChart({ data }) {
             {/* Vibration Area */}
             {showVib && (
               <Area
-                yAxisId="measurements"
                 type="monotone"
                 dataKey="vibration"
                 name="Vibration"
@@ -250,7 +234,6 @@ export default function SensorChart({ data }) {
             {/* Pressure Line */}
             {showPress && (
               <Line
-                yAxisId="pressure"
                 type="monotone"
                 dataKey="pressure"
                 name="Pressure"

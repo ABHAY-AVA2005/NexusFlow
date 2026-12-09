@@ -279,13 +279,23 @@ export default function TelemetryDashboard() {
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '16px', marginBottom: '20px' }}>
         {activeSensors.length > 0 ? (
           activeSensors.map((id) => (
-            <MetricsCard key={id} sensorId={id} data={sensorSummary[id]} />
+            <MetricsCard
+              key={id}
+              sensorId={id}
+              data={sensorSummary[id]}
+              threshold={thresholds[id]}
+              isSelected={selectedSensor === id}
+              onSelect={() => setSelectedSensor((prev) => (prev === id ? 'ALL' : id))}
+            />
           ))
         ) : (
           MACHINE_IDS.map((id) => (
             <MetricsCard
               key={id}
               sensorId={id}
+              threshold={thresholds[id]}
+              isSelected={selectedSensor === id}
+              onSelect={() => setSelectedSensor((prev) => (prev === id ? 'ALL' : id))}
               data={{
                 temperature: 75.0,
                 pressure: 30.0,
