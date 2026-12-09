@@ -1,14 +1,19 @@
+/**
+ * @module server/compiler/nodeOperators
+ * @description Connects visual rule node types to small RxJS operations. These helpers
+ * read one telemetry field, perform a math or filter operation, and optionally report
+ * an alert result to the next node.
+ */
 const { filter, map } = require('rxjs/operators');
 
 function getNumericValue(input, field) {
-  const rawValue = input && typeof input === 'object' ? input[field] : input;
-  const value = Number(rawValue ?? 0);
+  const rawValue = input && typeof input === 'object' && !Array.isArray(input) ? input[field] : input;
 
-  if (!Number.isFinite(value)) {
+  if (typeof rawValue !== 'number' || !Number.isFinite(rawValue)) {
     throw new Error(`Telemetry field "${field}" must be a finite number.`);
   }
 
-  return value;
+  return rawValue;
 }
 
 function getNodeOperator(node) {
@@ -61,6 +66,7 @@ function getNodeOperator(node) {
       return {
         ...input,
         alert,
+        ...(alert && threshold !== undefined ? { threshold } : {}),
         ...(alert ? { message: config.message || (threshold === undefined ? 'Action triggered' : 'Threshold exceeded') } : {}),
       };
     });

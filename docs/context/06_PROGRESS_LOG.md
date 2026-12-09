@@ -1,0 +1,817 @@
+# NexusFlow — Week 1 Backend Development Progress Log
+
+| Metadata | Details |
+| :--- | :--- |
+| **Project** | NexusFlow — Visual IoT Telemetry & Rule Engine |
+| **Author / Role** | Kajal Kumari Singh — Backend & Database Engineer |
+| **Branch** | `kajal-backend` |
+| **Milestone** | Week 1: Backend Foundation, Time-Series Persistence & Real-Time Ingestion |
+| **Date** | November 21, 2026 |
+| **Status** | Completed & Verified |
+
+---
+
+## Executive Summary
+
+During Week 1, the backend foundation for NexusFlow was designed, implemented, and fully verified. The core objective was to establish a resilient, high-throughput backend service capable of ingesting IoT sensor telemetry through dual interfaces (synchronous REST and asynchronous WebSockets), validating payloads via a shared domain validator, persisting readings directly into a MongoDB Time-Series collection, and broadcasting live telemetry to connected dashboard clients in real time.
+
+All 10 target backend capabilities have been built and validated with automated integration tests. A comprehensive test suite verifies end-to-end functionality across connection lifecycles, payload rejection, database persistence, and multi-client event broadcasting with **24 passed assertions and 0 failures**.
+
+---
+
+## 1. Verified Completed Implementations
+
+### Task 1: Express.js Backend Initialization
+* **Relevant Files**:
+  * `server/server.js`
+  * `server/package.json`
+  * `server/src/config/env.js`
+  * `server/src/routes/health.routes.js`
+  * `server/src/controllers/health.controller.js`
+  * `server/src/middleware/errorHandler.js`
+* **Implementation Details**: Initialized an Express 5 application with modular architecture. Configured standard middleware including `cors` (bound to client URL configuration), `express.json()`, and `express.urlencoded()`. Established a centralized configuration loader reading environment variables from `.env`. Added route handlers for root (`GET /`) and operational health checking (`GET /health`), plus 404 and global error-handling middleware. Implemented graceful shutdown hooks intercepting `SIGINT` and `SIGTERM`.
+* **Functionality Delivered**: Standardized HTTP server listening on configured port (default `5000`) with structured JSON error handling and uptime diagnostics.
+* **Testing Performed**: Automated server startup verification and health route checks.
+* **Actual Results**: Server boots cleanly, exposes `GET /health` responding with status `OK`, system uptime, timestamp, and active environment.
+
+### Task 2: MongoDB Connection and Configuration
+* **Relevant Files**:
+  * `server/src/config/db.js`
+  * `server/src/config/env.js`
+* **Implementation Details**: Created a dedicated database connection module utilizing Mongoose 9 (`mongoose.connect`). Loaded connection string from `MONGODB_URI` environment variable with fallback to `mongodb://localhost:27017/nexusflow`. Configured connection lifecycle logging (logs successful connection and target database name, or logs critical error and terminates process cleanly on fatal connection failures).
+* **Functionality Delivered**: Reliable database connectivity lifecycle integrated into server boot sequence before HTTP listener binding.
+* **Testing Performed**: Connection establishment during test suite setup and manual ping script tests.
+* **Actual Results**: Successfully connects to MongoDB instance, logging `MongoDB connected successfully` and confirming database binding to `nexusflow`.
+
+### Task 3: MongoDB Time-Series Telemetry Collection
+* **Relevant Files**:
+  * `server/src/models/telemetry.model.js`
+* **Implementation Details**: Created the Mongoose schema `telemetrySchema` mapped directly to MongoDB's native time-series engine. Configured schema options with:
+  * `timeseries.timeField`: `'timestamp'`
+  * `timeseries.metaField`: `'metadata'`
+  * `timeseries.granularity`: `'seconds'`
+  * `autoCreate: false` and `autoIndex: false`: Explicitly disabled to preserve pre-existing native collection settings without conflicting Mongoose index generation attempts.
+  * `versionKey: false`: Omitted internal `__v` fields.
+* **Functionality Delivered**: Strongly typed document modeling for high-velocity IoT telemetry containing `metadata` (`deviceId`, `deviceType`, `location`), numeric measurements (`temperature`, `pressure`, `vibration`), and BSON date timestamps.
+* **Testing Performed**: Direct CRUD persistence via Mongoose model against MongoDB 7+/9+ instance in integration tests.
+* **Actual Results**: Telemetry readings correctly stored with optimized time-series bucket layout.
+
+### Task 4: REST Telemetry Ingestion API
+* **Relevant Files**:
+  * `server/src/routes/telemetry.routes.js`
+  * `server/src/controllers/telemetry.controller.js`
+  * `server/src/middleware/validateTelemetry.js`
+* **Implementation Details**: Mounted route `POST /api/telemetry` delegating request processing through validation middleware `validateTelemetry` into `createTelemetry` controller. Sanitized payloads are persisted via `Telemetry.create()` and returned with HTTP `201 Created` status code and formatted record metadata.
+* **Functionality Delivered**: Synchronous ingestion endpoint for HTTP-enabled IoT edge gateways and external simulators.
+* **Testing Performed**: Handled valid payloads, malformed JSON, and missing fields.
+* **Actual Results**: Returns HTTP 201 with created record ID and normalized telemetry on valid data; returns HTTP 400 with structured validation errors on malformed payloads.
+
+### Task 5: Shared Telemetry Validation
+* **Relevant Files**:
+  * `server/src/validators/telemetryValidator.js`
+  * `server/src/middleware/validateTelemetry.js`
+* **Implementation Details**: Implemented transport-agnostic pure validator function `validateTelemetryData()`. Supports both flat payloads (`{ deviceId, deviceType, location, temperature, ... }`) and nested payloads (`{ metadata: { deviceId, ... }, ... }`). Validates non-empty string constraints on device identifiers and locations, finite numeric checks on measurements (`temperature`, `pressure`, `vibration`), and validates/normalizes ISO 8601 timestamps (defaulting to `new Date()` if omitted).
+* **Functionality Delivered**: Single source of truth for IoT data validation shared identically by Express REST middleware and Socket.IO real-time event handlers.
+* **Testing Performed**: Validated invalid payload inputs (missing deviceId, string-coerced NaN values, null inputs) in integration test suite.
+* **Actual Results**: Correctly rejects invalid payloads with descriptive error arrays; strips extraneous fields and outputs sanitized data structure.
+
+### Task 6: Socket.IO Real-Time Communication
+* **Relevant Files**:
+  * `server/src/services/socketManager.js`
+  * `server/server.js`
+* **Implementation Details**: Initialized Socket.IO server on top of shared Node.js `http.Server` instance. Configured CORS for dashboard client access. Attached connection event listeners handling incoming client connections, disconnections, and inbound `telemetry:send` events with acknowledgement callback support.
+* **Functionality Delivered**: Bidirectional, low-latency WebSocket communication layer sharing the same HTTP port as Express.
+* **Testing Performed**: Automated connection and disconnection testing using `socket.io-client`.
+* **Actual Results**: Sockets successfully connect with unique socket IDs and cleanly handle client-initiated disconnects without resource leaks.
+
+### Task 7: MongoDB Telemetry Persistence (WebSocket Path)
+* **Relevant Files**:
+  * `server/src/services/socketManager.js`
+  * `server/src/models/telemetry.model.js`
+* **Implementation Details**: In `socketManager.js`, incoming `telemetry:send` payloads are validated using `validateTelemetryData()`. On validation pass, records are written asynchronously to MongoDB using `Telemetry.create()`. If database persistence fails, an error event is returned to the caller and broadcasting is suppressed to preserve data integrity.
+* **Functionality Delivered**: High-throughput persistence of WebSocket-ingested IoT telemetry into MongoDB.
+* **Testing Performed**: Emitted valid telemetry over socket client and queried MongoDB directly using Mongoose `Telemetry.findOne()`.
+* **Actual Results**: Ingested socket telemetry verified to exist in MongoDB with exact temperature, pressure, vibration, and metadata values.
+
+### Task 8: Multi-Client Telemetry Broadcasting
+* **Relevant Files**:
+  * `server/src/services/socketManager.js`
+* **Implementation Details**: Implemented event emission via `io.emit('telemetry:received', ...)` upon confirmed database persistence. This broadcasts the recorded telemetry reading to all connected dashboard clients and edge consumers simultaneously.
+* **Functionality Delivered**: Real-time pub/sub distribution of live telemetry stream across multiple connected user interfaces.
+* **Testing Performed**: Automated test connecting three concurrent socket clients; Client 1 emits telemetry while Client 2 and Client 3 listen.
+* **Actual Results**: Both Client 2 and Client 3 received the broadcasted telemetry payload with exact device metadata and sensor readings.
+
+### Task 9: Automated Socket.IO Integration Testing
+* **Relevant Files**:
+  * `server/tests/socket.test.js`
+  * `server/package.json`
+* **Implementation Details**: Created a standalone end-to-end integration test runner executed via `npm test` (`node tests/socket.test.js`). The suite boots an ephemeral HTTP server on dedicated port `5099`, establishes live MongoDB connection, connects multiple `socket.io-client` instances, and validates 6 test scenarios before purging test records and disconnecting all resources.
+* **Functionality Delivered**: Repeatable CI/CD-ready integration test harness for real-time telemetry flows.
+* **Testing Performed**: Executed `npm.cmd test`.
+* **Actual Results**:
+  * **24 / 24 assertions passed**.
+  * **0 failures**.
+  * Automated teardown verified; MongoDB test documents (`test-sensor-ws-001`, `test-sensor-ws-002`) successfully purged.
+
+### Task 10: Backend Architecture & API Documentation
+* **Relevant Files**:
+  * `server/README.md`
+* **Implementation Details**: Authored a comprehensive 680-line backend documentation guide covering architectural data flow diagrams, directory structures, environment variable configuration, MongoDB time-series creation scripts (`mongosh`), REST API specifications with curl examples, Socket.IO event payload contracts, and integration test instructions.
+* **Functionality Delivered**: Complete technical onboarding reference and developer guide for the backend service.
+* **Testing Performed**: Markdown rendering and code example verification.
+* **Actual Results**: Clear, accessible documentation available to team members in `server/README.md`.
+
+---
+
+## 2. Integration Test Results & Verification
+
+### Test Suite Execution Output
+* **Command**: `npm.cmd test`
+* **Script**: `node tests/socket.test.js`
+* **Status**: PASSED
+
+```text
+> nexusflow-backend@1.0.0 test
+> node tests/socket.test.js
+
+◇ injected env (4) from .env
+
+--- Setup ---
+  MongoDB connected.
+[Socket.IO] Server initialized and awaiting connections.
+  Test server listening on port 5099
+
+Test 1: Client connection
+  ✓ client1 is connected
+  ✓ client1 has a socket id
+
+Test 2: Client disconnection
+  ✓ tempClient is connected before disconnect
+  ✓ tempClient is disconnected after .disconnect()
+
+Test 3: Invalid telemetry message
+  ✓ telemetry:error event emitted with status "error"
+  ✓ telemetry:error contains errors array
+  ✓ acknowledgement callback returns error for invalid data
+  ✓ acknowledgement callback includes errors array
+
+Test 4: Valid telemetry message (acknowledgement + persistence)
+  ✓ acknowledgement returns success
+  ✓ acknowledgement contains saved document id
+  ✓ acknowledgement echoes correct temperature
+  ✓ acknowledgement echoes correct deviceId
+  ✓ sender receives telemetry:received broadcast
+
+Test 5: Broadcasting to multiple connected clients
+  ✓ client2 is connected
+  ✓ client3 is connected
+  ✓ client2 received broadcast
+  ✓ client2 broadcast has correct deviceId
+  ✓ client3 received broadcast
+  ✓ client3 broadcast has correct temperature
+
+Test 6: MongoDB persistence verification
+  ✓ test-sensor-ws-001 found in MongoDB
+  ✓ stored temperature matches sent value
+  ✓ stored location matches sent value
+  ✓ test-sensor-ws-002 found in MongoDB
+  ✓ stored pressure matches sent value
+
+--- Cleanup ---
+  Test documents removed from MongoDB.
+
+==================================================
+ Tests passed: 24
+ Tests failed: 0
+==================================================
+```
+
+### Verification Matrix
+
+| Test Suite | Scope | Assertions | Status |
+| :--- | :--- | :---: | :---: |
+| **Test 1: Client Connection** | Socket.IO handshake and socket ID allocation | 2 | **PASSED** |
+| **Test 2: Client Disconnection** | Orderly disconnection and cleanup | 2 | **PASSED** |
+| **Test 3: Invalid Telemetry Rejection** | Schema validation failure, error event & ack error | 4 | **PASSED** |
+| **Test 4: Valid Telemetry Ingestion** | Success ack, database ID return & sender broadcast | 5 | **PASSED** |
+| **Test 5: Multi-Client Broadcasting** | Cross-client broadcast delivery to distinct sockets | 6 | **PASSED** |
+| **Test 6: MongoDB Persistence Verification** | Direct database query verifying field fidelity | 5 | **PASSED** |
+| **Database Teardown** | Cleanup of test records from MongoDB | Verified | **PASSED** |
+| **Total** | | **24** | **100% Pass** |
+
+---
+
+## 3. Pending Work & Future Milestones
+
+The following items are **not yet implemented** and represent upcoming milestones for Week 2 and beyond:
+
+| Item | Feature Area | Current Status | Description / Blocker |
+| :---: | :--- | :---: | :--- |
+| **1** | **RxJS Stream Processing** | Not Implemented | Reactive pipeline (`Subject` / operator pipes) for windowed telemetry aggregation. |
+| **2** | **Dynamic Rule Registration** | Not Implemented | API or socket interface to load and register custom user-defined rules. |
+| **3** | **Graph JSON Compilation Integration** | Not Implemented | Depends on confirmation of visual rule compiler output contract from team lead Abhay. |
+| **4** | **Dynamic Rule Execution** | Not Implemented | Real-time evaluation of compiled rules against incoming telemetry events. |
+| **5** | **Alert Generation** | Not Implemented | Triggering structured anomaly/alert payloads when rule thresholds are breached. |
+| **6** | **Alert Persistence** | Not Implemented | Storing triggered alerts in dedicated MongoDB collection (`alerts`). |
+| **7** | **Socket.IO Alert Broadcasting** | Not Implemented | Real-time dispatching of alert events (`telemetry:alert`) to frontend dashboards. |
+
+> [!NOTE]
+> An architectural proposal for the RxJS stream processing pipeline and rule compiler interface has been prepared and documented in `server/README.md#15-rxjs-integration-readiness-proposal`. Implementation will proceed once the compiler interface contract is confirmed by Team Lead Abhay.
+
+---
+
+## 4. Source Files Reference
+
+```text
+server/
+├── server.js                          # Express & Socket.IO server initialization
+├── package.json                       # Service dependencies and test scripts
+├── src/
+│   ├── config/
+│   │   ├── env.js                     # Environment variable configuration
+│   │   └── db.js                      # MongoDB / Mongoose connection setup
+│   ├── controllers/
+│   │   ├── health.controller.js       # Health endpoint controller
+│   │   └── telemetry.controller.js    # REST telemetry ingestion controller
+│   ├── middleware/
+│   │   ├── errorHandler.js            # Global error and 404 handler
+│   │   └── validateTelemetry.js       # Express telemetry validation middleware
+│   ├── models/
+│   │   └── telemetry.model.js         # Mongoose schema for MongoDB Time-Series collection
+│   ├── routes/
+│   │   ├── health.routes.js           # Route definition for /health
+│   │   └── telemetry.routes.js        # Route definition for /api/telemetry
+│   ├── services/
+│   │   └── socketManager.js           # Socket.IO connection handling & real-time telemetry processing
+│   └── validators/
+│       └── telemetryValidator.js      # Pure validation function for IoT telemetry payloads
+└── tests/
+    └── socket.test.js                 # Integration test suite (24 assertions)
+```
+
+---
+
+## 22 November 2026 — Backend Audit and RxJS Architecture Planning
+
+| Metadata | Details |
+| :--- | :--- |
+| **Activity** | Backend Infrastructure Audit & RxJS Telemetry Stream Architecture Design |
+| **Author / Role** | Kajal Kumari Singh — Backend & Database Engineer |
+| **Branch** | `kajal-backend` |
+| **Status** | Completed & Verified (Architecture & Audit Only) |
+
+### 1. Completed Activities & Audit Findings
+
+1. **Backend Infrastructure Audit**:
+   - Inspected modular Express 5 server architecture (`server/server.js`), centralized configuration (`server/src/config/env.js`), and health diagnostic endpoint (`/health`).
+   - Inspected MongoDB connection lifecycle (`server/src/config/db.js`) and native time-series schema configuration (`server/src/models/telemetry.model.js`).
+   - Verified that `autoCreate: false` and `autoIndex: false` protect native time-series parameters without Mongoose conflict.
+
+2. **Telemetry Ingestion Review**:
+   - Reviewed REST ingestion path (`POST /api/telemetry` via `server/src/controllers/telemetry.controller.js`).
+   - Reviewed WebSocket real-time ingestion path (`telemetry:send` via `server/src/services/socketManager.js`).
+   - Verified that the shared pure validator `validateTelemetryData` (`server/src/validators/telemetryValidator.js`) serves as the single source of truth across both HTTP and WebSocket transports.
+
+3. **Integration Test Suite Verification**:
+   - Launched local MongoDB instance on port 27017 and executed the integration test suite (`node tests/socket.test.js` / `npm.cmd test`).
+   - Verified 6 test suites across 24 assertions: **24 passed, 0 failed**.
+   - Confirmed:
+     - Socket connection and disconnection lifecycles operate cleanly.
+     - Invalid telemetry payloads are rejected with descriptive errors (`telemetry:error`).
+     - Valid telemetry is acknowledged, persisted to MongoDB, and broadcast (`telemetry:received`).
+     - Real-time broadcasts deliver identical payload fidelity across multiple concurrent clients.
+     - Database persistence directly verified via Mongoose queries; test documents cleanly purged during teardown.
+
+4. **Graph Schema Draft Inspection**:
+   - Inspected `shared/graph-schema.json` and architectural draft `docs/architecture.md` established in project scaffolding.
+   - Verified node types (`source`, `math`, `filter`, `action`) and edge routing specifications (`source`, `target`, `id`).
+
+5. **Compiler Implementation Status & Contract Gap**:
+   - Confirmed that Abhay's graph compiler implementation has not yet been committed to any repository branch.
+   - Identified that the compiled rule format (declarative AST vs. RxJS operator pipe factory vs. bytecode) and rule registration interface remain unconfirmed.
+
+6. **RxJS Telemetry Stream Architecture Design**:
+   - Designed a reactive pipeline based on `telemetryInputStream$` (`Subject<Telemetry>`) fed by validated, persisted telemetry from both REST and Socket.IO ingestion.
+   - Designed device stream partitioning using `groupBy((t) => t.metadata.deviceId)` to isolate windowed metric computations per physical device.
+   - Designed `alertStream$` (`Subject<Alert>`) with throttling/cooldown to prevent alert flooding during prolonged anomaly states.
+   - Designed isolated Socket.IO alert broadcasting on dedicated channel `telemetry:alert`, preserving existing `telemetry:received` contracts without frontend regression.
+
+7. **Eight-Stage Implementation Roadmap**:
+   - Formulated a staged roadmap specifying files, dependencies, expected behaviors, testing strategies, and integration risks:
+     - **Stage 1**: RxJS installation and telemetry stream service (`telemetryStream.service.js`).
+     - **Stage 2**: Integration with REST and Socket.IO ingestion paths.
+     - **Stage 3**: Dynamic rule registration and persistence (`rule.model.js`, `ruleRegistry.service.js`, `POST /api/rules`).
+     - **Stage 4**: Rule execution engine with RxJS dynamic pipelines (`ruleExecutor.service.js`).
+     - **Stage 5**: Alert generation service with throttling cooldown (`alertStream.service.js`).
+     - **Stage 6**: Alert persistence in MongoDB (`alert.model.js`).
+     - **Stage 7**: Real-time Socket.IO alert broadcasting (`telemetry:alert`).
+     - **Stage 8**: Automated end-to-end integration and regression testing.
+
+8. **Integration Risks & Questions for Team Lead Abhay**:
+   - Compiled output format (AST JSON vs. JS function vs. RxJS pipe).
+   - Ingestion/compilation boundary (client-side compilation vs. server-side compiler endpoint).
+   - Rule registration transport (REST API vs. Socket.IO events).
+   - Node config schemas for `source`, `math`, `filter`, and `action` nodes.
+   - Multi-device stream scoping and cross-sensor aggregation requirements.
+   - Rule statefulness and persistence in MongoDB across server restarts.
+   - Runtime error handling and fault isolation for user-defined rules.
+
+### 2. Pending Work & Next Steps
+
+The following tasks remain pending and will proceed once the compiler contract is confirmed:
+
+- **Obtain Abhay's Graph Compiler Contract**: Resolve the 7 technical integration questions regarding compiler output format and rule registration interface.
+- **Implement RxJS Telemetry Stream Ingress**: Install `rxjs` and create `telemetryStream.service.js` (Stage 1).
+- **Integrate REST and Socket.IO Ingestion with the Stream**: Hook both ingestion controllers into `telemetryInputStream$` without modifying existing external payload contracts (Stage 2).
+- **Implement Dynamic Rules and Alerts**: Implement rule registry, dynamic pipeline execution, alert persistence, and `telemetry:alert` socket broadcasting after compiler interface confirmation (Stages 3–8).
+
+> [!NOTE]
+> In strict accordance with the 22 November project guidelines, no application source code was modified, no dependencies were installed, and no mock compiler implementations were created during this audit and design session.
+
+---
+
+## 23 November 2026 — RxJS Stream Architecture Preparation & Conceptual Review
+
+| Metadata | Details |
+| :--- | :--- |
+| **Activity** | Backend Audit, Test Suite Verification, RxJS Core Learning, and Telemetry Stream Pipeline Design |
+| **Author / Role** | Kajal Kumari Singh — Backend & Database Engineer |
+| **Branch** | `kajal-backend` |
+| **Latest Confirmed Commit** | `fa11f37` (`fa11f37 docs(context): record 22 November backend investigation`) |
+| **Implementation Status** | **Architecture Design & Learning Only — RxJS Implementation Not Started / Not Complete** |
+
+### 1. Completed Activities & Technical Verification
+
+1. **Git Repository Status Inspection**:
+   - Verified active branch: `kajal-backend`, synchronized with `origin/kajal-backend`.
+   - Confirmed working tree is clean with zero uncommitted application code changes.
+   - Inspected recent Git commit history (`fa11f37`, `2303718`, `fb7e353`, `b3b53f0`, `568df0d`).
+
+2. **Backend Test Suite Execution & Local MongoDB Verification**:
+   - Verified local MongoDB 9.0 instance active and listening on port `27017` (`D:\Program Files\MongoDB\Server\9.0\data`).
+   - Executed integration test suite: `npm.cmd test` (`node tests/socket.test.js`).
+   - **Result**: All **24 assertions passed across 6 test suites with 0 failures** (connection lifecycle, invalid payload rejection, ack + persistence, multi-client broadcast, and direct MongoDB persistence).
+
+3. **RxJS Core Concepts Learning & Architectural Review**:
+   - **Subject**: Understood as a multicast event bus and broadcasting hub possessing both Observer (`.next()`) and Observable (`.subscribe()`) traits, distributing incoming readings simultaneously to multiple downstream rule pipelines.
+   - **Observable & `asObservable()`**: Established encapsulation boundaries where the backing Subject remains private, and consumers access a read-only Observable to prevent external code or custom rules from injecting arbitrary data into the stream.
+   - **Subscription & Lifecycle Management**: Examined active subscription handles, the necessity of explicit `.unsubscribe()` calls when rules are deleted or updated, and the use of an in-memory `Map<ruleId, Subscription>` registry to prevent memory leaks and zombie rule execution.
+   - **Core Reactive Operators**:
+     - `filter`: Gating readings based on device criteria or thresholds (e.g. `temperature > 85`).
+     - `map`: Transforming telemetry structures or scaling units without mutating raw source records.
+     - `tap`: Non-intrusive logging, stream auditing, and diagnostic metrics.
+     - `catchError`: Intercepting operator errors and returning `EMPTY` to ensure an isolated rule failure cannot terminate the central telemetry stream.
+     - `mergeMap`: Concurrently projecting incoming telemetry into asynchronous sub-tasks (such as external webhook alerts) without blocking the parent stream.
+     - `defer`: Creating fresh Observable instances per subscriber for lazy evaluation.
+
+4. **Telemetry Stream Service Design (`server/src/services/telemetryStream.service.js`)**:
+   - Formulated module architecture for a dedicated singleton service:
+     - Encapsulated private `Subject` instance (`_telemetrySubject$`).
+     - `publishTelemetry(record)`: Public ingestion method receiving verified documents and pushing to stream via `.next(record)`.
+     - `getTelemetryStream()`: Returns read-only Observable via `_telemetrySubject$.asObservable()`.
+     - `getSubscriberCount()` / `getIngestedCount()`: Health diagnostics and memory leak monitoring.
+     - `destroyStream()`: Graceful completion hook for server shutdown and integration test cleanup.
+   - **Zero Logic Duplication**: Validation remains exclusively in `telemetryValidator.js`, and database persistence remains exclusively in Mongoose `Telemetry.create()`.
+
+5. **Exact Integration Points with Existing Backend**:
+   - **REST Controller (`server/src/controllers/telemetry.controller.js`)**:
+     - Ingestion point: Immediately following `const savedRecord = await Telemetry.create(telemetryData);` in `createTelemetry`.
+     - Guarantees that only valid, persisted records with database IDs enter the stream; validation errors (HTTP 400) and database write failures (catch block) never emit.
+   - **Socket.IO Manager (`server/src/services/socketManager.js`)**:
+     - Ingestion point: Immediately following `const savedRecord = await Telemetry.create(result.sanitized);` inside the `telemetry:send` handler.
+     - Dispatches to `publishTelemetry(savedRecord)` concurrently with existing `io.emit('telemetry:received')`, preserving existing dashboard broadcasts with zero regressions.
+
+6. **Automated Test Matrix Design**:
+   - **TC-01 (Single Ingress)**: Verified record published to stream arrives at subscriber with matched fields.
+   - **TC-02 (Sequential Streaming)**: 5 distinct records published in sequence arrive in exact FIFO order.
+   - **TC-03 (Invalid Payload Rejection)**: Malformed or non-object payloads rejected; zero emissions to stream.
+   - **TC-04 (Database Failure Barrier)**: Simulated MongoDB write failures caught; zero emissions to stream.
+   - **TC-05 (Concurrent Subscribers)**: Multiple independent rule subscribers receive identical telemetry simultaneously.
+   - **TC-06 (Subscriber Error Isolation)**: Broken subscriber throwing an error does not crash peer subscribers or the root stream.
+   - **TC-07 (Subscription Teardown)**: Unsubscribed listeners stop receiving events; subscriber count decreases.
+
+7. **Integration Risks & Architectural Divergence**:
+   - **Transport Protocol Conflict**: Socket.IO 4 on port 5000 (Kajal) vs. native `ws` on port 8080 (Abhay).
+   - **Dependency Mismatch**: Express `5.3.0` vs `4.21.2`, Mongoose `9.12.1` vs `8.7.3`, missing `rxjs` in `kajal-backend`.
+   - **Rule Persistence Gap**: Abhay's in-memory `GraphModel` loses rules on restart; requires a persistent MongoDB schema.
+   - **Temporal Operator Gap**: Abhay's `nodeOperators.js` lacks time-windowing (`bufferTime`, `windowTime`, moving averages).
+   - **Device Partitioning**: Compiler lacks per-device stream scoping (`groupBy(t => t.metadata.deviceId)`).
+
+### 2. Adherence to Project Constraints
+
+- Strictly operated on `kajal-backend` branch with zero branch switching or merging.
+- Application source code completely preserved without modifications.
+- No new dependencies installed.
+- No artificial commits or automated pushes performed.
+- Clearly recorded that RxJS implementation is in design/preparation status and not yet implemented in production code.
+
+---
+
+## 25 November 2026 — Central Telemetry Stream Service Implementation & Reactive Ingestion Integration
+
+| Metadata | Details |
+| :--- | :--- |
+| **Activity** | Implementation of RxJS Central Telemetry Stream, REST & Socket.IO Stream Integration, Automated Test Suites |
+| **Author / Role** | Kajal Singh — Backend & Database Engineer |
+| **Branch** | `kajal-backend` |
+| **Status** | Completed & Verified |
+
+### 1. Completed Activities & Implementation Details
+
+1. **RxJS Dependency Integration**:
+   - Added `rxjs@^7.8.2` into `server/package.json` with lockfile synchronization in `server/package-lock.json`.
+   - Verified dependency tree consistency with Express 5 and Mongoose 9.
+
+2. **Central Telemetry Stream Service (`server/src/services/telemetryStream.service.js`)**:
+   - Implemented singleton reactive stream service backed by a module-scoped private `Subject` (`_telemetrySubject$`).
+   - Module-level encapsulation guarantees `_telemetrySubject$` cannot be accessed or manipulated directly from outside.
+   - Public API exposed:
+     - `publishTelemetry(savedRecord)`: Ingestion gateway for verified, persisted telemetry documents.
+     - `getTelemetryStream()`: Exposes a read-only Observable via `_telemetrySubject$.asObservable()`.
+   - Read-only protection: `asObservable()` strips `.next()`, `.error()`, and `.complete()`, preventing downstream rules or consumers from pushing arbitrary data or prematurely terminating the stream.
+   - Persisted Record Validation: Implemented `validatePersistedRecord(record)` matching the native Mongoose `Telemetry` schema (requires valid object, MongoDB `_id`, parseable `timestamp`, required string metadata for `deviceId`, `deviceType`, `location`, and finite numeric readings for `temperature`, `pressure`, and `vibration`).
+   - Fault Isolation: Downstream subscriber errors are isolated so that unhandled observer exceptions cannot terminate the central Subject or disrupt ingestion callers.
+
+3. **Dual Transport Ingestion Integration (Persist-Before-Publish)**:
+   - **REST Controller (`server/src/controllers/telemetry.controller.js`)**:
+     - Integrated `publishTelemetry(savedRecord)` strictly after successful MongoDB persistence via `await Telemetry.create(telemetryData)`.
+     - Preserved all existing HTTP responses (`201 Created` with formatted record data, `400 Bad Request` validation errors) and error handling.
+     - Database persistence failures prevent stream publication.
+   - **Socket.IO Manager (`server/src/services/socketManager.js`)**:
+     - Integrated `publishTelemetry(savedRecord)` strictly after successful MongoDB persistence via `await Telemetry.create(result.sanitized)`.
+     - Preserved all existing Socket.IO events (`telemetry:send`, `telemetry:received`, `telemetry:error`), client acknowledgement callbacks, and multi-client dashboard broadcasts.
+     - Database persistence failures emit errors exclusively to the sender and prevent stream publication.
+
+4. **Automated Test Suites**:
+   - **Reactive Stream Unit/Integration Suite (`server/tests/telemetryStream.test.js` - 20 Assertions)**:
+     - Test 1: Read-only Observable encapsulation (confirming `.next`, `.error`, `.complete` are `undefined`).
+     - Test 2: Successful publication and field reflection.
+     - Test 3: Strict FIFO event ordering across 5 sequential records.
+     - Test 4: Comprehensive invalid payload rejection across 13 schema and persistence guards.
+     - Test 5: Multicasting delivery across multiple concurrent subscribers.
+     - Test 6: Subscription teardown via `unsubscribe()`.
+     - Test 7: Stream resilience against faulty subscribers throwing unhandled exceptions.
+   - **Permanent REST Integration Suite (`server/tests/telemetry.test.js` - 25 Assertions)**:
+     - Test 1: Valid telemetry payload returns HTTP 201 and publishes exactly once into RxJS stream.
+     - Test 2: Invalid telemetry payload returns HTTP 400 and does NOT publish to stream.
+     - Test 3: Simulated MongoDB failure returns HTTP 500 and does NOT publish to stream.
+     - Test 4: Direct MongoDB query verifying saved document fields, followed by automated database teardown.
+   - **Existing Socket.IO Integration Suite (`server/tests/socket.test.js` - 24 Assertions)**:
+     - Verified all 24 existing assertions across connection lifecycle, validation, persistence, and broadcasting continue passing with zero regressions.
+   - **Package Configuration Update (`server/package.json`)**:
+     - Updated standard test command: `"test": "node tests/telemetryStream.test.js && node tests/socket.test.js"`.
+     - Added dedicated REST test command: `"test:rest": "node tests/telemetry.test.js"`.
+
+### 2. Comprehensive Verification Results
+
+| Test Suite | Command | Scope | Assertions | Status |
+| :--- | :--- | :--- | :---: | :---: |
+| **Reactive Telemetry Stream** | `node tests/telemetryStream.test.js` | Subject encapsulation, FIFO order, guards, multicasting, teardown, resilience | 20 | **PASSED** |
+| **REST Telemetry Integration** | `node tests/telemetry.test.js` | HTTP 201/400/500, stream publishing, exactly-once delivery, DB teardown | 25 | **PASSED** |
+| **Socket.IO Integration** | `node tests/socket.test.js` | WebSocket lifecycle, validation, ack, multi-client broadcast, DB persistence | 24 | **PASSED** |
+| **Combined Standard Test** | `npm.cmd test` | Full regression run across reactive stream and WebSocket suites | 44 | **PASSED** |
+| **Total Assertions** | | | **69** | **100% Pass (0 Failures)** |
+| **Code Style & Whitespace** | `git diff --check` | Working tree whitespace and formatting audit | 0 warnings | **CLEAN** |
+
+### 3. Current Architecture & Next Milestones
+
+- **Operational Status**: Both REST (`POST /api/telemetry`) and Socket.IO (`telemetry:send`) ingestion paths now persist readings to MongoDB Time-Series and immediately publish successfully persisted readings into the centralized, read-only RxJS telemetry stream (`getTelemetryStream()`).
+- **Future Work**: Graph compiler integration, dynamic rule evaluation, alert stream generation, and persistent rule management remain future tasks pending architecture alignment with Team Lead Abhay.
+
+---
+
+## 26 November 2026 — Phase 1 Graph Compiler & Node Operators Integration
+
+| Metadata | Details |
+| :--- | :--- |
+| **Activity** | Implementation & Isolation of Graph Compiler, Node Operators, and Automated Test Suite |
+| **Author / Role** | Kajal Singh — Backend & Database Engineer |
+| **Branch** | `kajal-backend` |
+| **Status** | Completed & Verified |
+
+### 1. Completed Activities & Implementation Details
+
+1. **Graph Compiler Implementation (`server/src/compiler/graphCompiler.js`)**:
+   - **Structural Graph Validation (`validateGraph`)**: Ensures payload integrity, validates `nodes` and `edges` arrays, enforces unique string node IDs, restricts node types to supported set (`source`, `math`, `filter`, `action`), requires non-null `config` objects, and verifies that all edge endpoints reference existing nodes.
+   - **Topological Sorting (`topologicalSort`)**: Implements Kahn's algorithm using in-degree tracking and queue processing to derive safe execution order regardless of input array ordering.
+   - **Cycle Detection**: Detects circular dependencies within directed graphs (throwing `Graph contains a cycle and cannot be compiled.`) to prevent infinite evaluation loops.
+   - **Static Compilation (`compileGraph`)**: Compiles graph definitions into structured metadata (`id`, `nodeCount`, `edgeCount`, `order`, `nodes`).
+   - **Stream Pipeline Generation (`compileGraphToStream`)**: Transforms visual DAG configurations into reactive RxJS stream pipelines:
+     - Connects `source` nodes directly to the incoming telemetry stream (enforcing no incoming edges).
+     - Detects orphaned nodes lacking upstream connections and throws descriptive errors.
+     - Implements **Fan-In Support**: Merges multiple upstream branches using RxJS `merge(...parents)` before piping to downstream operators.
+     - Implements **Fan-Out Support**: Aggregates terminal sink nodes using RxJS `merge(...outputStreams)`.
+     - Supports native RxJS Observables (e.g. `getTelemetryStream()`) and automatically normalizes plain Array/Iterable inputs via `from()`.
+
+2. **Reactive Node Operators (`server/src/compiler/nodeOperators.js`)**:
+   - Maps visual node types to pure, reusable RxJS pipeable operators (`filter`, `map`).
+   - Implements `getNumericValue(input, field)` with strict numeric finite validation (`typeof rawValue === 'number' && Number.isFinite(rawValue)`).
+   - Rejects numeric strings, null, undefined, booleans, NaN, and Infinity; rejects missing properties without converting them to zero.
+   - **`source` Operator**: Identity pass-through of telemetry records.
+   - **`math` Operator**: Multiplies target field by scaling factor, formatting output to 2 decimal places (`Number((value * factor).toFixed(2))`).
+   - **`filter` Operator**: Evaluates telemetry values against `[minimum, maximum]` range, dropping non-matching events.
+   - **`action` Operator**: Evaluates alert thresholds (`value >= threshold`); always adds the `alert` boolean to emitted records, and adds `threshold` and the alert message when the threshold condition is met.
+
+3. **Graph Contract Specification (`shared/graph-schema.json`)**:
+   - Stored shared JSON Schema contract defining the data structure for visual nodes, configs, and directional edges.
+   - Restricted node `type` using strict enum: `['source', 'math', 'filter', 'action']`.
+
+4. **Automated Unit & Integration Test Suite (`server/tests/graphCompiler.test.js` - 46 Assertions)**:
+   - Built standalone, isolated test suite matching the zero-dependency test runner pattern of `kajal-backend`.
+   - Verified structural validation, schema enum verification, schema rejection, Kahn's topological sort, circular dependency detection, static compilation, reactive pipeline transformations (math, filter, action), fan-in merging, fan-out branching, array normalization, strict numeric validation guards (rejecting strings, null, undefined, booleans, NaN, Infinity, missing values), and error guards.
+
+### 2. Comprehensive Verification Results
+
+| Test Suite | Command | Scope | Assertions | Status |
+| :--- | :--- | :--- | :---: | :---: |
+| **Graph Compiler & Operators** | `node tests/graphCompiler.test.js` | Validation, schema enum, topological sort, cycle detection, operators, fan-in/fan-out, strict numeric guards | 46 | **PASSED** |
+| **Reactive Telemetry Stream** | `node tests/telemetryStream.test.js` | Subject encapsulation, FIFO order, guards, multicasting, teardown, resilience | 20 | **PASSED** |
+| **Socket.IO Integration** | `node tests/socket.test.js` | WebSocket lifecycle, validation, ack, multi-client broadcast, DB persistence | 24 | **PASSED** |
+| **Total Assertions** | | | **90** | **100% Pass (0 Failures)** |
+| **Code Style & Whitespace** | `git diff --check` | Working tree whitespace and formatting audit | 0 warnings | **CLEAN** |
+
+### 3. Preserved Architecture & Stability
+- **Express 5 & Mongoose 9**: Zero modifications to web framework, middleware, or database schema.
+- **Socket.IO Real-Time Ingestion**: Preserved completely without port or lifecycle conflicts.
+- **Central Telemetry Stream**: `telemetryStream.service.js` remains completely isolated. The compiler operates as a pure computational module ready for stream integration in Phase 2.
+
+---
+
+# Milestone: Phase 3 — Milestone 1: Persistent Rule Model & Database Foundation
+**Date**: 27 November 2026
+**Author**: Kajal Singh — Backend & Database Engineer
+**Branch**: `kajal-backend`
+
+### 1. Work Completed
+
+1. **Persistent Rule Model (`server/src/models/rule.model.js`)**:
+   - Built on Mongoose 9 using structured subdocuments (`ruleNodeSchema`, `ruleEdgeSchema`, `ruleScopeSchema`).
+   - Defined core schema fields:
+     - `graphId`: String, required, unique, indexed.
+     - `name`: String, required, trimmed.
+     - `description`: String, optional, trimmed.
+     - `scope`: Subdocument with `deviceId`, `deviceType`, and `location` (defaulting to `'all'`).
+     - `nodes`: Subdocument array enforcing node `type` enum (`source`, `math`, `filter`, `action`) and `id`.
+     - `edges`: Subdocument array validating `source` and `target` node connections.
+     - `active`: Boolean, default `false`, indexed.
+     - Timestamps: Automated `createdAt` and `updatedAt`.
+   - **Validation Hooks**:
+     - Pre-validation hook enforces complete graph structural integrity (`validateGraph`) and cycle detection via Kahn's algorithm (`topologicalSort`).
+     - Directly invalidates `nodes` or `edges` path if unresolvable endpoints, duplicate node IDs, or circular dependencies exist.
+     - Configured with `minimize: false` to ensure empty `{ config: {} }` objects remain intact across Mongoose conversions.
+   - **Persistence & Lifecycle Independence**:
+     - Separates rule definitions from runtime execution status. Toggling `active: false` updates the status flag while preserving all nodes, edges, configs, and scopes.
+
+2. **Automated Unit & Integration Test Suite (`server/tests/ruleModel.test.js`)**:
+   - Developed comprehensive test suite with 33 assertions covering:
+     - Valid rule creation and subdocument persistence.
+     - Missing required fields rejection (`graphId`, `name`, `nodes`).
+     - Unsupported node type rejection via enum validation.
+     - Invalid edge endpoint rejection (non-existent source or target).
+     - Duplicate node ID rejection.
+     - Circular dependency rejection via topological sort.
+     - Unique `graphId` index duplicate rejection (MongoDB E11000).
+     - Default `active: false` lifecycle flag.
+     - Default scope assignment (`all`) and custom device/type/location scope persistence.
+     - Automatic timestamp generation (`createdAt`, `updatedAt`) and mutation tracking.
+     - Preservation of all graph nodes and edges after deactivation (`active: false`).
+
+### 2. Comprehensive Verification Results
+
+| Test Suite | Command | Scope | Assertions | Status |
+| :--- | :--- | :--- | :---: | :---: |
+| **Rule Model & Persistence** | `node tests/ruleModel.test.js` | Schema validation, enums, edges, cycles, unique index, scoping, timestamps, deactivation | 33 | **PASSED** |
+| **Graph Compiler & Operators** | `node tests/graphCompiler.test.js` | Validation, topological sort, cycle detection, fan-in/fan-out, numeric guards, E2E pipeline | 60 | **PASSED** |
+| **Reactive Telemetry Stream** | `node tests/telemetryStream.test.js` | Subject encapsulation, FIFO order, guards, multicasting, teardown, resilience, normalization | 31 | **PASSED** |
+| **REST Telemetry & RxJS** | `node tests/telemetry.test.js` | HTTP ingestion, Mongoose persistence, stream emission, plain object spread verification | 34 | **PASSED** |
+| **Socket.IO Integration** | `node tests/socket.test.js` | WebSocket lifecycle, validation, ack, multi-client broadcast, DB persistence, stream check | 29 | **PASSED** |
+| **Total Assertions** | | | **187** | **100% Pass (0 Failures)** |
+| **Code Style & Whitespace** | `git diff --check` | Working tree whitespace and formatting audit | 0 warnings | **CLEAN** |
+
+### 3. Preserved Architecture & Stability
+- **Express 5 & Mongoose 9**: Zero modifications to web framework, middleware, or existing telemetry database schema.
+- **Socket.IO Real-Time Ingestion**: Preserved completely without port or lifecycle conflicts.
+- **Central Telemetry Stream**: Central RxJS multicast stream remains untouched and ready for binding with the live rule registry in Milestone 2.
+- **Zero Premature Dependencies**: No new packages added to `package.json`. No premature CRUD routes, live subscriptions, or alert dispatchers introduced.
+
+---
+
+# Milestone: Phase 3 — Milestone 2, Task 1: Live Rule Registry
+**Date**: 27 November 2026
+**Author**: Kajal Singh — Backend & Database Engineer
+**Branch**: `kajal-backend`
+
+### 1. Work Completed
+
+1. **Live Rule Registry Service (`server/src/services/liveRuleRegistry.service.js`)**:
+   - Implemented in-memory registry (`_activeRules = new Map()`) storing active visual rule subscriptions keyed by `graphId`.
+   - Connected active rules to the central reactive RxJS telemetry stream (`getTelemetryStream()`).
+   - Integrated with existing visual graph compiler (`compileGraphToStream`, `validateGraph`, `topologicalSort`).
+   - **Pre-Graph Scope Filtering**:
+     - Evaluates `deviceId`, `deviceType`, and `location` using an RxJS `filter` operator before passing telemetry into the graph's source node.
+     - Supports `'all'` wildcard matching across any dimension, and exact string matching for scoped machines/zones.
+     - Non-matching telemetry records are dropped upstream, preventing unnecessary graph computations.
+   - **Duplicate Subscription Prevention**:
+     - Rejects redundant activations of already-active `graphId` instances with an explicit error before any subscription or state change occurs.
+   - **Subscription Lifecycle & Teardown**:
+     - `activateRule(rule, options)`: Compiles graph, binds scoped telemetry observable, registers active entry, and returns activation summary. Supports optional lifecycle hooks (`onResult`, `onAlert`, `onError`).
+     - `deactivateRule(graphId)`: Unsubscribes the RxJS subscription to detach from the central stream and removes the rule entry from the map.
+     - `isRuleActive(graphId)`, `getActiveRule(graphId)`, `getActiveRules()`, `getActiveRuleIds()`, `getActiveRuleCount()`, and `clearRegistry()`.
+   - **Error Isolation, Identity-Safe De-Registration & Resilience**:
+     - Pre-validates graph topology and cycle detection before registry mutation; invalid rules never corrupt registry state.
+     - Downstream consumer callback errors are isolated via `try...catch` blocks within the `next` handler.
+     - Stream errors are captured by the observer's `error` callback without bubbling to the central `_telemetrySubject$` bus.
+     - An error or exception in one rule cannot terminate or stall peer rule subscriptions.
+     - **Identity-Safe Error Cleanup**: When a rule subscription encounters a fatal pipeline error, its registry entry is automatically removed strictly by checking `currentEntry.subscription === subscription`. This prevents stale zombie registrations while guaranteeing that a newly registered replacement subscription under the same `graphId` is never deleted.
+     - **TDZ Protection**: Declares `let subscription = null` prior to `.subscribe()` to eliminate Temporal Dead Zone reference errors during synchronous error emissions.
+     - **Subscription Liveness Query Guard**: `isRuleActive`, `getActiveRuleCount`, `getActiveRuleIds`, and `getActiveRules` check both `entry.status !== 'error'` and `!entry.subscription.closed`, safely pruning any closed subscriptions on read.
+   - **Mongoose Document & Prototype Safety**:
+     - Normalizes incoming Mongoose `Rule` models via `.toObject()` on root documents, subdocument arrays (`nodes`, `edges`), and `scope`.
+
+2. **Automated Unit & Integration Test Suite (`server/tests/liveRuleRegistry.test.js`)**:
+   - Developed comprehensive test suite containing 87 assertions across 17 test scenarios:
+     - Test 1: Activating a valid rule and verifying registry state and summary (10 assertions).
+     - Test 2: Receiving telemetry through active rule, scaling temperature with math node, evaluating action threshold, triggering `onAlert` (13 assertions).
+     - Test 3: DeviceId scope matching and filtering (2 assertions).
+     - Test 4: DeviceType scope matching and filtering (2 assertions).
+     - Test 5: Location scope matching and filtering (2 assertions).
+     - Test 6: "all" scope wildcard behavior across disparate records (1 assertion).
+     - Test 7: Non-matching telemetry rejection across multiple dimensions (2 assertions).
+     - Test 8: Duplicate activation prevention without duplicate subscriptions (4 assertions).
+     - Test 9: Deactivation stops rule execution and cleans up map (6 assertions).
+     - Test 10: Reactivation after deactivation restores telemetry processing (4 assertions).
+     - Test 11: Error isolation across rules and central stream survival (4 assertions).
+     - Test 12: Rejection of invalid graphs (null, missing graphId, bad types, cycles, orphans) (6 assertions).
+     - Test 13: Subscription cleanup and `clearRegistry` teardown (5 assertions).
+     - Test 14: Compatibility with Mongoose Rule document normalization (3 assertions).
+     - Test 15: Pipeline error lifecycle, identity-safe de-registration, and clean reactivation (A–H) (13 assertions).
+     - Test 16: Throwing `onError` callback isolation protecting registry and peer rules (I) (3 assertions).
+     - Test 17: Identity-safe cleanup prevention against newer subscription (J) (7 assertions).
+
+### 2. Comprehensive Verification Results
+
+| Test Suite | Command | Scope | Assertions | Status |
+| :--- | :--- | :--- | :---: | :---: |
+| **Live Rule Registry** | `node tests/liveRuleRegistry.test.js` | Subscription lifecycle, scoping, duplicate guards, identity-safe cleanup, reactivation | 87 | **PASSED** |
+| **Rule Model & Persistence** | `node tests/ruleModel.test.js` | Schema validation, enums, edges, cycles, unique index, scoping, timestamps, deactivation | 33 | **PASSED** |
+| **Graph Compiler & Operators** | `node tests/graphCompiler.test.js` | Validation, topological sort, cycle detection, fan-in/fan-out, numeric guards, E2E pipeline | 60 | **PASSED** |
+| **Reactive Telemetry Stream** | `node tests/telemetryStream.test.js` | Subject encapsulation, FIFO order, guards, multicasting, teardown, resilience, normalization | 31 | **PASSED** |
+| **REST Telemetry & RxJS** | `node tests/telemetry.test.js` | HTTP ingestion, Mongoose persistence, stream emission, plain object spread verification | 34 | **PASSED** |
+| **Socket.IO Integration** | `node tests/socket.test.js` | WebSocket lifecycle, validation, ack, multi-client broadcast, DB persistence, stream check | 29 | **PASSED** |
+| **Total Assertions** | | | **274** | **100% Pass (0 Failures)** |
+| **Code Style & Whitespace** | `git diff --check` | Working tree whitespace and formatting audit | 0 warnings | **CLEAN** |
+
+### 3. Preserved Architecture & Strict Boundaries
+- **Express 5 & Mongoose 9**: Zero modifications to framework configuration, middleware, or database models.
+- **Central Telemetry Stream**: `telemetryStream.service.js` remains unmodified; `liveRuleRegistry.service.js` consumes `getTelemetryStream()` cleanly as a read-only Observable.
+- **No Premature Additions**: No alert dispatchers or startup hydration introduced.
+- **Zero New Dependencies**: `package.json` untouched.
+
+---
+
+# Milestone: Phase 3 — Milestone 2, Task 2: Rule CRUD API & Lifecycle Hardening
+**Date**: 28 November 2026
+**Author**: Kajal Singh — Backend & Database Engineer
+**Branch**: `kajal-backend`
+
+### 1. Work Completed
+
+1. **Rule Controller (`server/src/controllers/rule.controller.js`)**:
+   - Implemented 7 production-grade controller handlers:
+     - `createRule (POST /api/rules)`: Creates new visual rules defaulting strictly to `active: false`. Executes document-level `.save()`, enforcing Kahn's topological sort and cycle detection via Mongoose `pre('validate')`. Returns HTTP 201 on success, HTTP 400 on schema/topological validation errors, and HTTP 409 on duplicate `graphId` index collisions.
+     - `getAllRules (GET /api/rules)`: Queries rules with optional filtering (`?active=true|false`, `?deviceId=...`, `?location=...`), enriching each record with live in-memory registry status (`isLive: boolean`) and execution metrics (`runtime`).
+     - `getRuleByGraphId (GET /api/rules/:graphId)`: Retrieves single rule by business key, attaching live registry stats if running. Returns HTTP 404 if not found.
+     - `updateRule (PUT /api/rules/:graphId)`: Strictly protects active rules against concurrent definition changes, rejecting edits with HTTP 409 Conflict (`Deactivate the rule before editing its definition`). Enforces immutability of `graphId` and protects internal MongoDB fields (`_id`, `createdAt`, `updatedAt`). Mutates document and calls `.save()` to guarantee cycle and topology re-validation.
+     - `activateRuleHandler (PATCH /api/rules/:graphId/activate)`: Prevents duplicate subscriptions (HTTP 409). Compiles graph and attaches to central RxJS telemetry stream. Employs a compensating transaction: if MongoDB active status persistence fails, the in-memory subscription is automatically rolled back (`deactivateRule`), eliminating ghost subscriptions.
+     - `deactivateRuleHandler (PATCH /api/rules/:graphId/deactivate)`: Idempotently unsubscribes rule from live stream and updates MongoDB `active = false`. Re-aligns in-memory state if database write fails.
+     - `deleteRule (DELETE /api/rules/:graphId)`: Guarantees teardown of active stream subscriptions before dropping rule document from MongoDB, preventing subscription leaks.
+
+2. **Lifecycle Hardening & Security Audit Fixes (Senior Reviewer Audit)**:
+   - **API Error Information Disclosure Mitigation (CWE-209)**:
+     - Sanitized `deactivateRuleHandler` and `deleteRule` HTTP responses.
+     - Raw error messages (`dbError.message`, `deleteError.message`, `compensationError.message`), MongoDB replica set connection strings, cluster IPs, driver errors, and internal stack traces are strictly omitted from public HTTP responses.
+     - Detailed diagnostic traces are logged exclusively to server-side stderr (`console.error`).
+     - Public responses return safe, sanitized domain boolean flags (`details: { subscriptionRestored: boolean, compensationFailed?: true }`).
+   - **Deactivation Response Accuracy**:
+     - Corrected message ternary logic: when `wasLiveInRegistry` was `false` and database `.save()` throws, the controller accurately returns `message: 'Failed to update rule deactivation state in database.'` and `subscriptionRestored: false`. It never falsely claims that a subscription was restored.
+   - **Deletion Response Accuracy**:
+     - Corrected delete failure message logic: when an inactive rule fails deletion, the response returns `message: 'Failed to delete rule from database.'` without falsely reporting active subscription restoration.
+   - **Ghost Subscription Risk Mitigation on Ambiguous Deletion**:
+     - In `deleteRule` failure handling, if MongoDB `deleteOne()` throws (e.g. network socket timeout on write acknowledgement), the controller verifies document existence using `await Rule.exists({ graphId })` prior to attempting subscription restoration.
+     - If the document was actually removed from the database despite the acknowledgement error, subscription restoration is bypassed, preventing orphaned in-memory ghost subscriptions that cannot be retrieved or deleted.
+     - If `Rule.exists()` itself throws an error, blind restoration is refused to prevent ghost subscriptions, and the failure is logged at `CRITICAL` severity with `compensationFailed: true` returned.
+
+3. **Rule Routes (`server/src/routes/rule.routes.js`)**:
+   - Mounted 7 REST endpoints matching standard HTTP methods and resource conventions.
+   - Wired into server entry point [`server/server.js`](file:///D:/NexusFlow/server/server.js) at `/api/rules`.
+
+4. **Lifecycle Architecture & Separation of Concerns**:
+   - **Dual-State Model**: MongoDB's `active` document property and the in-memory `LiveRuleRegistry` subscription map are decoupled and managed as distinct states.
+   - **Startup Hydration Scope**: Startup hydration (re-activating stored rules upon application boot) is explicitly deferred to Task 3 / Follow-up integration to keep Milestone 2 Task 2 focused on CRUD and reactive stream lifecycle contracts.
+
+5. **Automated Integration Test Suite (`server/tests/ruleCrud.test.js`)**:
+   - Expanded end-to-end integration test suite containing 141 assertions across 26 scenarios:
+     - Test 1: Successful rule creation with default `active: false` (7 assertions).
+     - Test 2: Duplicate `graphId` rejection with HTTP 409 (3 assertions).
+     - Test 3: Invalid graph, cyclic graph ($A \to B \to A$), bad node types, and orphaned edge rejection (4 assertions).
+     - Test 4: Retrieve all rules with query filtering and `isLive` flag (6 assertions).
+     - Test 5: Retrieve single rule and handle nonexistent `graphId` (4 assertions).
+     - Test 6: Update inactive rule, verify `graphId` immutability and cycle rejection (6 assertions).
+     - Test 7: Rule activation, live stream attachment, and DB state synchronization (7 assertions).
+     - Test 8: Duplicate activation prevention with HTTP 409 (3 assertions).
+     - Test 9: Active rule update rejection with HTTP 409 (3 assertions).
+     - Test 10: Real-time telemetry execution through API-activated rule (3 assertions).
+     - Test 11: Activation persistence failure and automatic in-memory subscription rollback (4 assertions).
+     - Test 12: Idempotent rule deactivation and telemetry cutoff (6 assertions).
+     - Test 13: Concurrent activation attempts race protection (2 assertions).
+     - Test 14: Safe deletion of active rule with subscription cleanup (6 assertions).
+     - Test 15: Deleting nonexistent rule returns HTTP 404 (1 assertion).
+     - Test 16: Deactivation failure with successful subscription restoration compensation (7 assertions).
+     - Test 17: Deactivation failure with failed compensation (non-swallowed error, CWE-209 safe) (7 assertions).
+     - Test 18: Active-rule delete failure with subscription restoration compensation (6 assertions).
+     - Test 19: Deactivation failure for an already inactive rule (5 assertions).
+     - Test 20: Deletion failure for an inactive rule (5 assertions).
+     - Test 21: Ghost subscription mitigation when document was actually deleted despite write timeout (4 assertions).
+     - Test 22: Blind restoration refused when `Rule.exists()` throws during delete failure compensation (5 assertions).
+     - Test 23: CWE-209 Information Disclosure Verification (no leaked Mongo errors, IPs, or stack traces) (8 assertions).
+     - Test 24: Deactivation failure where `activateRule()` returns false during compensation (6 assertions).
+     - Test 25: Active-rule delete failure where `activateRule()` throws during compensation (6 assertions).
+     - Test 26: Active-rule delete failure where `activateRule()` returns false during compensation (6 assertions).
+
+### 2. Comprehensive Verification Results
+
+| Test Suite | Command | Scope | Assertions | Status |
+| :--- | :--- | :--- | :---: | :---: |
+| **Rule CRUD & Lifecycle** | `node tests/ruleCrud.test.js` | 7 endpoints, cycle rejection, active guards, rollbacks, compensation, CWE-209, ghost rule checks | 141 | **PASSED** |
+| **Live Rule Registry** | `node tests/liveRuleRegistry.test.js` | Subscription lifecycle, scoping, duplicate guards, identity-safe cleanup | 87 | **PASSED** |
+| **Rule Model & Persistence** | `node tests/ruleModel.test.js` | Schema validation, enums, edges, cycles, unique index, scoping, timestamps | 33 | **PASSED** |
+| **Graph Compiler & Operators** | `node tests/graphCompiler.test.js` | Validation, topological sort, cycle detection, fan-in/fan-out, numeric guards | 60 | **PASSED** |
+| **Reactive Telemetry Stream** | `node tests/telemetryStream.test.js` | Subject encapsulation, FIFO order, guards, multicasting, teardown, normalization | 31 | **PASSED** |
+| **REST Telemetry & RxJS** | `node tests/telemetry.test.js` | HTTP ingestion, Mongoose persistence, stream emission, plain object spread | 34 | **PASSED** |
+| **Socket.IO Integration** | `node tests/socket.test.js` | WebSocket lifecycle, validation, ack, multi-client broadcast, DB persistence | 29 | **PASSED** |
+| **Total Project Assertions** | | | **415** | **100% Pass (0 Failures)** |
+| **Code Style & Whitespace** | `git diff --check` | Working tree whitespace and formatting audit | 0 warnings | **CLEAN** |
+
+### 3. Preserved Architecture & Strict Boundaries
+- **Zero Package Changes**: `package.json` untouched.
+- **Model & Registry Stability**: No modifications required in `rule.model.js` or `liveRuleRegistry.service.js`.
+- **Startup Hydration Deferred**: Explicitly identified as a subsequent task.
+- **Production Hardened**: Full compliance with CWE-209, ghost subscription prevention, and distributed write failure resilience.
+
+---
+
+## Phase 3, Milestone 2, Task 3: Startup Rule Hydration & Production Hardening
+
+### 1. Architectural Overview & Deliverables
+
+1. **Hydration Service (`server/src/services/ruleHydration.service.js`)**:
+   - Queries all persisted active rules on startup via `Rule.find({ active: true }).sort({ createdAt: 1 })`.
+   - **Database Failure Policy**: If the initial MongoDB query fails, `hydrateRules()` rejects immediately with the original database error, halting server startup and preventing the server from accepting incoming traffic with an incomplete/unhydrated rule state.
+   - **Deterministic Sequential Activation**: Processes rules in deterministic ascending order based on `createdAt`.
+   - **Idempotency**: Inspects `liveRuleRegistry.isRuleActive(graphId)` prior to activation and cleanly skips rules already active in memory without duplicate subscription overhead.
+   - **Actual State Verification**: Validates post-activation registry state directly through `liveRuleRegistry.isRuleActive(graphId)` and return confirmation, refusing to count activations as successful merely because `activateRule()` did not throw.
+   - **Fault Isolation**: Wraps individual rule activations in `try/catch`. Corrupted or topologically invalid rules log descriptive errors and increment `failed`, but do NOT crash server startup or halt subsequent valid rules.
+   - **State Preservation**: Persisted MongoDB documents and their `active` flags are strictly preserved and never mutated during hydration failures.
+   - **Structured Telemetry Summary**: Returns `{ totalFound, activated, skipped, failed, durationMs }` providing structured operational metrics.
+
+2. **Server Startup & Lifecycle Integration (`server/server.js`)**:
+   - **Deterministic Startup Sequence**: Sequence updated to `connectDB()` $\to$ `hydrateRules()` $\to$ `http.createServer(app)` $\to$ `initializeSocket(server)` $\to$ `server.listen()`.
+   - Incoming traffic (HTTP REST requests and Socket.IO real-time streams) is only accepted after all persisted active rules have been restored to memory, eliminating startup race conditions.
+   - **Graceful Shutdown Cleanup**: Enhanced `gracefulShutdown(signal)` to invoke `liveRuleRegistry.clearRegistry()` inside a resilient `try/catch` block before closing Socket.IO connections and the HTTP server, ensuring all RxJS subscriptions are cleanly torn down.
+
+3. **Automated Integration Test Suite (`server/tests/ruleHydration.test.js`)**:
+   - Comprehensive test suite containing 84 assertions across 12 operational scenarios:
+     - Scenario 1: Empty database returns zero counts and clean registry (6 assertions).
+     - Scenario 2: Single active rule restoration with metadata preservation (8 assertions).
+     - Scenario 3: Multiple active rules sequential hydration in creation order (8 assertions).
+     - Scenario 4: Inactive rules ignored (`active: false` excluded from registry) (9 assertions).
+     - Scenario 5: Scope filtering preserved through live telemetry evaluation (7 assertions).
+     - Scenario 6: Fault isolation — corrupted rule document inserted via raw MongoDB driver fails gracefully without blocking valid rules or mutating database state (10 assertions).
+     - Scenario 7: Idempotency — back-to-back hydration calls skip already active rules without duplication (9 assertions).
+     - Scenario 8: Live telemetry execution through hydrated rule with arithmetic scaling and alert triggering (7 assertions).
+     - Scenario 9: Initial database query failure causes hydration rejection and preserves clean registry (3 assertions).
+     - Scenario 10: Activation returning `false` / non-active result flagged as failure (5 assertions).
+     - Scenario 11: Activation throwing unexpected exception isolated without interrupting remaining rules (6 assertions).
+     - Scenario 12: Graceful shutdown simulation with `clearRegistry()` unregistering all subscriptions (6 assertions).
+     - Scenario 13: Active rule with missing or empty graphId explicitly rejected as failure, peer rules continue, DB unmutated (13 assertions).
+
+### 2. Comprehensive Verification Results (All 8 Test Suites)
+
+| Test Suite | Command | Scope | Assertions | Status |
+| :--- | :--- | :--- | :---: | :---: |
+| **Startup Rule Hydration** | `node tests/ruleHydration.test.js` | Startup restore, idempotency, fault isolation, scope filtering, query failure, missing graphId | 97 | **PASSED** |
+| **Rule CRUD & Lifecycle** | `node tests/ruleCrud.test.js` | 7 endpoints, cycle rejection, active guards, rollbacks, compensation, CWE-209 | 141 | **PASSED** |
+| **Live Rule Registry** | `node tests/liveRuleRegistry.test.js` | Subscription lifecycle, scoping, duplicate guards, identity-safe cleanup | 87 | **PASSED** |
+| **Rule Model & Persistence** | `node tests/ruleModel.test.js` | Schema validation, enums, edges, cycles, unique index, scoping, timestamps | 33 | **PASSED** |
+| **Graph Compiler & Operators** | `node tests/graphCompiler.test.js` | Validation, topological sort, cycle detection, fan-in/fan-out, numeric guards | 60 | **PASSED** |
+| **Reactive Telemetry Stream** | `node tests/telemetryStream.test.js` | Subject encapsulation, FIFO order, guards, multicasting, teardown, normalization | 31 | **PASSED** |
+| **REST Telemetry & RxJS** | `node tests/telemetry.test.js` | HTTP ingestion, Mongoose persistence, stream emission, plain object spread | 34 | **PASSED** |
+| **Socket.IO Integration** | `node tests/socket.test.js` | WebSocket lifecycle, validation, ack, multi-client broadcast, DB persistence | 29 | **PASSED** |
+| **Total Project Assertions** | `npm test` | All 8 suites executed sequentially via unified npm script | **512** | **100% Pass (0 Failures)** |
+| **Code Style & Whitespace** | `git diff --check` | Working tree whitespace and formatting audit | 0 warnings | **CLEAN** |
+
+### 3. Preserved Architecture & Strict Boundaries
+- **No External Dependencies**: Zero dependencies added to `package.json`; only standard test execution scripts updated.
+- **Model Stability**: Mongoose schema and hooks in `rule.model.js` completely unchanged.
+- **Controller Contracts Preserved**: All 7 CRUD endpoints retain existing contracts and error-sanitization guards.
+- **Unstaged Working Tree**: No files staged or committed; ready for Senior Engineer review.

@@ -1,3 +1,8 @@
+/**
+ * @module client/dashboard/MetricsCard
+ * @description Shows the latest value for one sensor measurement in a simple card. It
+ * also adds a visual warning state when the reading crosses a configured limit.
+ */
 import React, { useRef, useEffect } from 'react';
 
 export default function MetricsCard({ sensorId, data }) {

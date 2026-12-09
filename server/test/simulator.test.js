@@ -1,3 +1,8 @@
+/**
+ * @module server/test/simulator
+ * @description Verifies that fake sensor readings contain the expected fields and remain
+ * within realistic ranges, while also confirming that abnormal readings trigger alerts.
+ */
 const assert = require('assert');
 const { describe, it } = require('node:test');
 const { generateTelemetry, SENSORS, PROFILES } = require('../../simulator/simulator');

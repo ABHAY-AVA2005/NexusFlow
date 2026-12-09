@@ -1,4 +1,10 @@
-const { merge } = require('rxjs');
+/**
+ * @module server/compiler/graphCompiler
+ * @description Turns a visual rule graph into a safe, ordered RxJS stream pipeline.
+ * The graph is checked before execution so broken connections or node cycles cannot
+ * silently produce incorrect alert behavior.
+ */
+const { merge, from } = require('rxjs');
 const { getNodeOperator } = require('./nodeOperators');
 
 const NODE_TYPES = new Set(['source', 'math', 'filter', 'action']);
@@ -70,6 +76,8 @@ function validateGraph(graph) {
 function topologicalSort(graph) {
   validateGraph(graph);
 
+  // A node is ready only after all nodes that point to it have already run. This
+  // dependency order prevents a filter or action from executing before its source data.
   const adjacency = new Map();
   const indegree = new Map();
 
@@ -129,10 +137,24 @@ function compileGraph(graph) {
   };
 }
 
-function compileGraphToStream(graph, telemetry$) {
-  if (!telemetry$ || typeof telemetry$.pipe !== 'function') {
-    throw new Error('Telemetry input must be an RxJS Observable.');
+function normalizeTelemetryStream(telemetry$) {
+  if (!telemetry$) {
+    throw new Error('Telemetry input must be an RxJS Observable or iterable of records.');
   }
+
+  if (typeof telemetry$.pipe === 'function') {
+    return telemetry$;
+  }
+
+  if (Array.isArray(telemetry$) || typeof telemetry$[Symbol.iterator] === 'function') {
+    return from(telemetry$);
+  }
+
+  throw new Error('Telemetry input must be an RxJS Observable or iterable of records.');
+}
+
+function compileGraphToStream(graph, telemetry$) {
+  const telemetryStream = normalizeTelemetryStream(telemetry$);
 
   const compiled = compileGraph(graph);
   const incoming = new Map(compiled.nodes.map((node) => [node.id, []]));
@@ -152,12 +174,15 @@ function compileGraphToStream(graph, telemetry$) {
       if (sources.length > 0) {
         throw new Error(`Source node ${node.id} cannot have incoming edges.`);
       }
-      streams.set(node.id, telemetry$.pipe(getNodeOperator(node)));
+      streams.set(node.id, telemetryStream.pipe(getNodeOperator(node)));
       continue;
     }
 
     if (sources.length === 0) {
-      throw new Error(`Non-source node ${node.id} must have an incoming edge.`);
+      throw new Error(
+        `The ${node.type} node "${node.id}" has no connection. ` +
+        `Drag a line from the right dot of the previous node to this node's left dot.`
+      );
     }
 
     const parents = sources.map((sourceId) => streams.get(sourceId));

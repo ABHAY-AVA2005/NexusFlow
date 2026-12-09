@@ -4,7 +4,7 @@
 
 This document presents the official Quality Assurance (QA) verification results and high-throughput ingestion benchmark analysis for **NexusFlow: Visual IoT Telemetry & Rule Engine** ahead of the Mid-Project Review.
 
-All 12 automated unit test suites passed with 0 failures, and the ingestion pipeline exceeded the mandatory 5,000 writes/second audit requirement, achieving a peak throughput of **7,900+ writes/second** with **sub-10ms P95 latency**.
+All 22 automated test cases passed with 0 failures, and the ingestion pipeline exceeded the mandatory 5,000 writes/second audit requirement, achieving a peak throughput of **7,900+ writes/second** with **sub-10ms P95 latency**.
 
 ---
 
@@ -49,26 +49,17 @@ Audit Target (5,000 rps): ✅ AUDIT PASSED (Target Met)
 
 ## 3. Automated QA Unit Test Results
 
-### Test Suite Execution Summary (`node --test server/test/*.test.js`)
-All 12 tests executed and passed cleanly:
+### Test Suite Execution Summary (`npm test`)
+The integrated server suite executed successfully on 2 December 2026 with MongoDB integration enabled:
 
 ```text
-✔ compiles nodes in dependency order regardless of input order (5.6ms)
-✔ rejects graphs with missing edge endpoints and cycles (2.6ms)
-✔ executes a graph as an RxJS stream and filters telemetry by graph path (3.7ms)
-✔ exposes single-record processing through the rule engine (1.7ms)
-✔ merges fan-out branches and runs each branch operator (1.6ms)
-▶ Hardware Telemetry Simulator QA Test Suite
-  ✔ should generate telemetry payload with required fields and valid ISO timestamp (8.1ms)
-  ✔ should flag anomalies when temperature or vibration breach safety thresholds (6.2ms)
-  ✔ should cover all registered factory floor sensors (0.4ms)
-  ✔ should validate operating profile parameters (normal, stress, boiler_focus) (0.5ms)
-  ✔ should ensure metrics remain within realistic industrial boundaries (1.0ms)
-  ✔ should verify statistical anomaly generation under zero vs high anomaly rates (1.1ms)
-  ✔ should assign correct location metadata to each telemetry record (0.5ms)
-✔ Hardware Telemetry Simulator QA Test Suite (23.9ms)
+Graph compiler and rule engine tests: passed
+Live rule activation and machine scoping tests: passed
+Telemetry, validator, and simulator tests: passed
+REST and Socket.IO integration tests: passed
+MongoDB persistence and broadcast verification: passed
 
-ℹ tests 12 | pass 12 | fail 0 | cancelled 0
+ℹ tests 22 | pass 22 | fail 0 | cancelled 0
 ```
 
 ---
