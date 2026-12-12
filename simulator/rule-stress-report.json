@@ -1,34 +1,34 @@
 {
-  "timestamp": "2026-12-03T15:21:54.483Z",
+  "timestamp": "2026-12-12T17:13:57.598Z",
   "concurrentRules": 4,
   "eventsProcessed": 2500,
   "totalRuleEvaluations": 10000,
   "batchSize": 100,
-  "totalDurationMs": 467.69,
-  "evaluationsPerSec": 21382,
-  "avgBatchLatencyMs": 18.689,
-  "p95BatchLatencyMs": 39.59,
-  "heapDeltaMB": 1.65,
+  "totalDurationMs": 337.92,
+  "evaluationsPerSec": 29593,
+  "avgBatchLatencyMs": 13.501,
+  "p95BatchLatencyMs": 16.128,
+  "heapDeltaMB": 7.61,
   "ruleBreakdown": [
     {
       "id": "rule-turbine-overheat",
       "name": "Turbine Thermal Guard",
-      "alertsTriggered": 601
+      "alertsTriggered": 622
     },
     {
       "id": "rule-boiler-pressure",
       "name": "Boiler Pressure Surge",
-      "alertsTriggered": 377
+      "alertsTriggered": 398
     },
     {
       "id": "rule-pump-vibration",
       "name": "Pump Vibration Anomaly",
-      "alertsTriggered": 601
+      "alertsTriggered": 622
     },
     {
       "id": "rule-thermal-drift",
       "name": "Adjusted Thermal Drift",
-      "alertsTriggered": 601
+      "alertsTriggered": 622
     }
   ]
 }

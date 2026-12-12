@@ -1,16 +1,16 @@
 {
-  "timestamp": "2026-11-22T18:09:35.912Z",
+  "timestamp": "2026-12-12T17:13:57.177Z",
   "benchmarkTarget": 5000,
-  "durationSeconds": 3.29,
-  "totalRecordsGenerated": 10000,
-  "successfullyIngested": 10000,
+  "durationSeconds": 2.06,
+  "totalRecordsGenerated": 16500,
+  "successfullyIngested": 16500,
   "failedRecords": 0,
-  "throughputWritesPerSec": 3040,
-  "auditPassed": false,
+  "throughputWritesPerSec": 8010,
+  "auditPassed": true,
   "latency": {
-    "averageMs": 60.1,
-    "p95Ms": 854,
-    "minMs": 6,
-    "maxMs": 854
+    "averageMs": 3.8,
+    "p95Ms": 7,
+    "minMs": 3,
+    "maxMs": 13
   }
 }
