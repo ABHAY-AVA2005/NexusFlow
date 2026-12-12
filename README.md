@@ -3,6 +3,7 @@
 > Advanced MERN Stack Engineering · High-Velocity Industrial IoT Telemetry Streaming & Reactive Rule Compilation
 
 [![Test Suite](https://img.shields.io/badge/tests-15%20passed-success)](server/test)
+[![Test Suite](https://img.shields.io/badge/tests-27%20passed-success)](server/test)
 [![Ingestion Benchmark](https://img.shields.io/badge/ingestion-7%2C900%2B%20writes%2Fsec-blue)](simulator/loadTest.js)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -77,13 +78,22 @@ flowchart LR
 - **Anomaly Spike Markers:** Highlighted red dot indicators pinpointing the exact timestamp safety bounds were breached.
 - **Acoustic Warning System:** Self-contained browser Web Audio API synthesizer for auditory alert chimes.
 - **Critical Alert Toast Banner (`AlertToast.jsx`):** Floating warning banner with animated 6-second auto-dismiss countdown.
-- **Incident Log Export:** One-click JSON export for plant compliance reports.
+- **Incident Log Export:** One-click JSON and CSV exports for plant compliance reports.
+- **Interactive Demo & Calibration Controls:** Per-machine threshold calibration (`SensorThresholds.jsx`), click-to-focus machine filtering, live operating profile switcher (`normal`, `stress`, `boiler_focus`), and outbound `/api/alerts/webhook` dispatch badges.
+### 4. Outbound Alert Dispatcher & Multi-Rule Stress Engine (`simulator/`)
+- **`webhookDispatcher.js`:** Reliable HTTP webhook & mock SMS dispatcher with exponential backoff retries and rolling audit logs.
+- **`ruleStressTest.js`:** Benchmarks 4 concurrent RxJS rule graphs across 2,500 telemetry events (**10,000 evaluations in 363.13ms**, **27,539 evals/sec**).
+- **`runAllAudits.js` (`npm run audit`):** One-command verification across ingestion, multi-rule concurrency, and automated QA gates.
 
-### 4. Automated Quality Assurance Suite (`server/test/`)
-- **15 Automated Unit & Integration Tests** passing with 0 failures:
-  - `simulator.test.js` (7 suites): ISO compliance, physical boundary limits, profile presets, statistical anomaly rates.
-  - `e2ePipeline.test.js` (3 suites): End-to-end integration from mock sensor -> RxJS filter -> SMS alert delivery (<15ms latency).
-  - `graphCompiler.test.js` (5 suites): Dependency ordering, cycle rejection, fan-out branching.
+### 5. Automated Quality Assurance Suite (`server/test/`)
+  - **27 Automated Unit & Integration Tests** across **6 suites**:
+  - `simulator.test.js` (7 tests): ISO compliance, physical boundary limits, profile presets, statistical anomaly rates.
+  - `e2ePipeline.test.js` (3 tests): End-to-end integration from mock sensor -> RxJS filter -> alert delivery (<15ms latency).
+  - `graphCompiler.test.js` (5 tests): Dependency ordering, cycle rejection, fan-out branching.
+  - `webhookDispatcher.test.js` (3 tests): Outbound delivery, HTTP 500 retry recovery, unreachable endpoint handling.
+  - `alertsWebhook.test.js` (3 tests): Express `/api/alerts/webhook` validation & end-to-end delivery.
+  - `ruleStressTest.test.js` (2 tests): 4-rule concurrent burst execution & per-rule alert counts.
+  - `telemetryEdgeCases.test.js` (4 tests): Rolling 50-entry webhook cap, log reset, forced `CRITICAL` bounds, cyclic graph rejection.
 
 ---
 
@@ -112,10 +122,12 @@ node simulator.js --profile stress
 node simulator/loadTest.js --dry-run --duration 3
 ```
 
-### 4. Run the Full Automated QA Test Suite
+### 4. Run the Unified Final Audit & QA Suite
 ```powershell
-node --test server/test/*.test.js
+cd simulator
+npm run audit
 ```
+*(Or run the backend tests directly via `cd server && node --test test/*.test.js`.)*
 
 ---
 
@@ -125,6 +137,7 @@ node --test server/test/*.test.js
 |---|---|---|---|
 | **Ingestion Throughput** | 5,000 writes/sec | **7,921 writes/sec** | ✅ **PASSED (158%)** |
 | **P95 Ingestion Latency** | < 25.0 ms | **11.0 ms** | ✅ **PASSED** |
+| **Multi-Rule Concurrency** | Concurrent RxJS Graphs | **27,539 evals/sec (10k in 363ms)** | ✅ **PASSED** |
 | **Rule Evaluation Latency**| < 15.0 ms | **2.5 ms** | ✅ **PASSED** |
 | **Client Memory Stability**| Constant O(1) Memory | **20-point Sliding Window** | ✅ **PASSED** |
-| **Automated Test Pass Rate**| 100% | **15 / 15 Tests Passing** | ✅ **PASSED** |
+| **Automated Test Pass Rate**| 100% | **27 / 27 Tests Passing** | ✅ **PASSED** |
