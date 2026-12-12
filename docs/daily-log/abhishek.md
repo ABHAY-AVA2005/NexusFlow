@@ -175,3 +175,9 @@
 - **Implemented:** Connected calibrated per-machine safety thresholds and interactive click-to-focus selection into `client/src/components/dashboard/MetricsCard.jsx` and `TelemetryDashboard.jsx`.
   **Reason/tools:** Ensures live card status indicators (`CRITICAL`/`WARNING`/`OPTIMAL`) reflect dynamic threshold calibrations from `SensorThresholds.jsx` and lets operators click any machine card to filter the chart and alerts feed.
 - **Verified:** Tested threshold calibration updates and card click-to-focus toggling on `http://localhost:5174/`.
+
+## 2026-12-10
+
+- **Implemented:** Added `server/test/telemetryEdgeCases.test.js` covering webhook log reset (`DELETE /api/alerts/webhook`), 50-record rolling memory cap under burst load, forced `CRITICAL` anomaly bounds, and cyclic graph rejection.
+  **Reason/tools:** Hardens memory-safety and API error-handling guarantees across the simulator, rule engine, and webhook routes ahead of final evaluation.
+- **Verified:** Ran `node --test test/telemetryEdgeCases.test.js`; all 4 edge-case tests passed (27 total automated tests across the suite).
