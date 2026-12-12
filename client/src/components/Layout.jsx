@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   Activity,
   Bell,
+  GitBranch,
   LayoutDashboard,
   Menu,
   RefreshCw,
@@ -14,6 +15,7 @@ import { StatusBadge } from './StatusBadge';
 const NAV_ITEMS = [
   { id: 'dashboard', label: 'Overview', icon: LayoutDashboard },
   { id: 'telemetry', label: 'Telemetry', icon: Activity },
+  { id: 'rules', label: 'Rules', icon: GitBranch },
   { id: 'alerts', label: 'Alerts', icon: Bell }
 ];
 

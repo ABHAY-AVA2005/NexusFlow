@@ -179,7 +179,15 @@ const activateRule = (rule, options = {}) => {
         }
 
         if (typeof options.onResult === 'function') {
-          options.onResult(result);
+          options.onResult(result, {
+            graphId: registryEntry.graphId,
+            name: registryEntry.name,
+            executionCount: registryEntry.executionCount,
+            alertCount: registryEntry.alertCount,
+            lastAlertAt: registryEntry.lastAlertAt,
+            activatedAt: registryEntry.activatedAt,
+            alertTriggered: Boolean(result && result.alert)
+          });
         }
 
         if (result && result.alert && typeof options.onAlert === 'function') {

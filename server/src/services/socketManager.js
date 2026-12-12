@@ -95,6 +95,83 @@ const emitAlert = (alertDoc) => {
 
 const getIO = () => _io;
 
+/**
+ * Broadcasts live rule execution metrics (`rule:executed`) over Socket.IO.
+ * Safe no-op when Socket.IO is uninitialized.
+ *
+ * @param {object} executionSummary - Runtime execution summary for an active rule.
+ * @returns {boolean} True if broadcast was emitted; false otherwise.
+ */
+const emitRuleExecution = (executionSummary) => {
+  if (!executionSummary || typeof executionSummary !== 'object') return false;
+
+  const graphId = String(executionSummary.graphId || '').trim();
+  if (!graphId || !_io) {
+    return false;
+  }
+
+  const payload = {
+    status: 'success',
+    data: {
+      graphId,
+      name: executionSummary.name || graphId,
+      active: true,
+      isLive: true,
+      executionCount: Number(executionSummary.executionCount || 0),
+      alertCount: Number(executionSummary.alertCount || 0),
+      lastAlertAt: executionSummary.lastAlertAt || null,
+      activatedAt: executionSummary.activatedAt || null,
+      alertTriggered: Boolean(executionSummary.alertTriggered),
+      timestamp: new Date().toISOString()
+    }
+  };
+
+  try {
+    _io.emit('rule:executed', payload);
+    return true;
+  } catch (err) {
+    console.error('[Socket.IO] Failed to emit rule:executed:', err.message);
+    return false;
+  }
+};
+
+/**
+ * Broadcasts rule lifecycle/status updates (`rule:status`) over Socket.IO.
+ * Safe no-op when Socket.IO is uninitialized.
+ *
+ * @param {object} statusPayload - Rule lifecycle summary.
+ * @returns {boolean} True if broadcast was emitted; false otherwise.
+ */
+const emitRuleStatus = (statusPayload) => {
+  if (!statusPayload || typeof statusPayload !== 'object') return false;
+
+  const graphId = String(statusPayload.graphId || '').trim();
+  if (!graphId || !_io) {
+    return false;
+  }
+
+  const payload = {
+    status: 'success',
+    data: {
+      graphId,
+      name: statusPayload.name || graphId,
+      event: statusPayload.event || 'updated',
+      active: Boolean(statusPayload.active),
+      isLive: Boolean(statusPayload.isLive),
+      runtime: statusPayload.runtime || null,
+      timestamp: new Date().toISOString()
+    }
+  };
+
+  try {
+    _io.emit('rule:status', payload);
+    return true;
+  } catch (err) {
+    console.error('[Socket.IO] Failed to emit rule:status:', err.message);
+    return false;
+  }
+};
+
 const clearSocketState = () => {
   _io = null;
   _emittedAlertIds.clear();
@@ -246,6 +323,8 @@ const initializeSocket = (httpServer) => {
 module.exports = {
   initializeSocket,
   emitAlert,
+  emitRuleExecution,
+  emitRuleStatus,
   getIO,
   clearSocketState
 };

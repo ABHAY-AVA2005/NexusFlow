@@ -14,7 +14,7 @@
 
 const mongoose = require('mongoose');
 const Alert = require('../models/alert.model');
-const { emitAlert } = require('./socketManager');
+const { emitAlert, emitRuleExecution } = require('./socketManager');
 const { sendWebhookNotifications } = require('./webhookNotifier.service');
 const { sendSmsNotifications } = require('./smsNotifier.service');
 
@@ -195,6 +195,20 @@ const createRuleLifecycleCallbacks = (rule, options = {}) => {
   const graphId = String(rawRule.graphId || rawRule.id || 'unknown').trim();
 
   return {
+    onResult: (result, runtimeSummary) => {
+      try {
+        emitRuleExecution(runtimeSummary || {
+          graphId,
+          name: rawRule.name,
+          alertTriggered: Boolean(result && result.alert)
+        });
+        if (typeof options.onResult === 'function') {
+          options.onResult(result, runtimeSummary);
+        }
+      } catch (emitErr) {
+        console.error(`[AlertService] Isolated onResult failure for rule "${graphId}":`, emitErr.message);
+      }
+    },
     onAlert: (result) => {
       handleRuleAlert(rawRule, result, options).catch((err) => {
         console.error(`[AlertService] Isolated onAlert failure for rule "${graphId}":`, err.message);

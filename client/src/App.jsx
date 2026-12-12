@@ -1,12 +1,17 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { Bell, X } from 'lucide-react';
 import { Layout } from './components/Layout';
+import { LoadingState } from './components/StateNotice';
 import { StatusBadge } from './components/StatusBadge';
 import { DashboardPage } from './pages/DashboardPage';
 import { TelemetryPage } from './pages/TelemetryPage';
 import { AlertsPage } from './pages/AlertsPage';
 import { useSocket } from './hooks/useSocket';
 import { fetchAlerts, fetchHealth, fetchRules, fetchTelemetry } from './services/api';
+
+const RulesPage = lazy(() =>
+  import('./pages/RulesPage').then((mod) => ({ default: mod.RulesPage }))
+);
 
 export default function App() {
   const [activePage, setActivePage] = useState('dashboard');
@@ -24,6 +29,7 @@ export default function App() {
 
   const [liveAlertEvent, setLiveAlertEvent] = useState(null);
   const [liveTelemetryEvent, setLiveTelemetryEvent] = useState(null);
+  const [liveRuleEvent, setLiveRuleEvent] = useState(null);
   const [liveAlertToast, setLiveAlertToast] = useState(null);
 
   const loadDashboardData = useCallback(async ({ silent = false } = {}) => {
@@ -109,9 +115,75 @@ export default function App() {
     });
   }, []);
 
+  const handleRuleExecuted = useCallback((execData) => {
+    if (!execData?.graphId) return;
+    setLiveRuleEvent({ kind: 'executed', ...execData, _eventSeq: Date.now() + Math.random() });
+    setRules((prev) =>
+      prev.map((rule) =>
+        rule.graphId === execData.graphId
+          ? {
+              ...rule,
+              active: true,
+              isLive: true,
+              runtime: {
+                ...(rule.runtime || {}),
+                graphId: execData.graphId,
+                name: execData.name || rule.name,
+                executionCount: execData.executionCount,
+                alertCount: execData.alertCount,
+                lastAlertAt: execData.lastAlertAt ?? rule.runtime?.lastAlertAt ?? null,
+                activatedAt: execData.activatedAt ?? rule.runtime?.activatedAt ?? null
+              }
+            }
+          : rule
+      )
+    );
+  }, []);
+
+  const handleRuleStatus = useCallback(
+    (statusData) => {
+      if (!statusData?.graphId) return;
+      setLiveRuleEvent({ kind: 'status', ...statusData, _eventSeq: Date.now() + Math.random() });
+
+      if (statusData.event === 'deleted') {
+        setRules((prev) => prev.filter((rule) => rule.graphId !== statusData.graphId));
+        return;
+      }
+
+      if (statusData.event === 'created' || statusData.event === 'updated') {
+        fetchRules()
+          .then((res) => {
+            if (Array.isArray(res?.data)) {
+              setRules(res.data);
+            }
+          })
+          .catch(() => {});
+        return;
+      }
+
+      setRules((prev) =>
+        prev.map((rule) =>
+          rule.graphId === statusData.graphId
+            ? {
+                ...rule,
+                active: Boolean(statusData.active),
+                isLive: Boolean(statusData.isLive),
+                runtime: statusData.isLive
+                  ? { ...(rule.runtime || {}), ...(statusData.runtime || {}) }
+                  : null
+              }
+            : rule
+        )
+      );
+    },
+    []
+  );
+
   const { status: socketStatus } = useSocket({
     onAlertNew: handleAlertNew,
-    onTelemetryReceived: handleTelemetryReceived
+    onTelemetryReceived: handleTelemetryReceived,
+    onRuleExecuted: handleRuleExecuted,
+    onRuleStatus: handleRuleStatus
   });
 
   const totalDevices = useMemo(() => {
@@ -193,6 +265,16 @@ export default function App() {
           liveTelemetryEvent={liveTelemetryEvent}
           refreshSignal={refreshSignal}
         />
+      )}
+
+      {activePage === 'rules' && (
+        <Suspense fallback={<LoadingState message="Loading visual rule builder..." />}>
+          <RulesPage
+            liveRuleEvent={liveRuleEvent}
+            refreshSignal={refreshSignal}
+            onRulesMutated={() => loadDashboardData({ silent: true })}
+          />
+        </Suspense>
       )}
 
       {activePage === 'alerts' && (

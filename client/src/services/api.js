@@ -110,6 +110,42 @@ export const fetchRules = (params = {}) => {
   return request(`/api/rules${qs}`);
 };
 
+export const fetchRuleByGraphId = (graphId) => {
+  return request(`/api/rules/${encodeURIComponent(graphId)}`);
+};
+
+export const createRule = (payload) => {
+  return request('/api/rules', {
+    method: 'POST',
+    body: payload
+  });
+};
+
+export const updateRule = (graphId, payload) => {
+  return request(`/api/rules/${encodeURIComponent(graphId)}`, {
+    method: 'PUT',
+    body: payload
+  });
+};
+
+export const deleteRule = (graphId) => {
+  return request(`/api/rules/${encodeURIComponent(graphId)}`, {
+    method: 'DELETE'
+  });
+};
+
+export const activateRule = (graphId) => {
+  return request(`/api/rules/${encodeURIComponent(graphId)}/activate`, {
+    method: 'PATCH'
+  });
+};
+
+export const deactivateRule = (graphId) => {
+  return request(`/api/rules/${encodeURIComponent(graphId)}/deactivate`, {
+    method: 'PATCH'
+  });
+};
+
 export const fetchAlerts = (params = {}) => {
   const qs = buildQueryString(params);
   return request(`/api/alerts${qs}`);

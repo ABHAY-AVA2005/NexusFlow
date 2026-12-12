@@ -16,6 +16,7 @@
 const Rule = require('../models/rule.model');
 const liveRuleRegistry = require('../services/liveRuleRegistry.service');
 const { createRuleLifecycleCallbacks } = require('../services/alert.service');
+const { emitRuleStatus } = require('../services/socketManager');
 
 /**
  * Creates a new visual rule in MongoDB.
@@ -62,6 +63,15 @@ const createRule = async (req, res, next) => {
 
     // Document-level .save() invokes pre('validate') for graph topological and cycle checks
     const savedRule = await ruleDoc.save();
+
+    emitRuleStatus({
+      graphId: savedRule.graphId,
+      name: savedRule.name,
+      event: 'created',
+      active: false,
+      isLive: false,
+      runtime: null
+    });
 
     return res.status(201).json({
       status: 'success',
@@ -258,6 +268,15 @@ const updateRule = async (req, res, next) => {
     // Document-level .save() executes pre('validate') Kahn's algorithm and schema validators
     const updatedRule = await rule.save();
 
+    emitRuleStatus({
+      graphId: updatedRule.graphId,
+      name: updatedRule.name,
+      event: 'updated',
+      active: Boolean(updatedRule.active),
+      isLive: liveRuleRegistry.isRuleActive(updatedRule.graphId),
+      runtime: null
+    });
+
     return res.status(200).json({
       status: 'success',
       message: 'Rule updated successfully',
@@ -340,6 +359,15 @@ const activateRuleHandler = async (req, res, next) => {
         message: 'Failed to update rule activation state in database. Live subscription rolled back.'
       });
     }
+
+    emitRuleStatus({
+      graphId,
+      name: rule.name,
+      event: 'activated',
+      active: true,
+      isLive: true,
+      runtime: liveRuleRegistry.getActiveRule(graphId)
+    });
 
     return res.status(200).json({
       status: 'success',
@@ -436,6 +464,15 @@ const deactivateRuleHandler = async (req, res, next) => {
         }
       });
     }
+
+    emitRuleStatus({
+      graphId,
+      name: rule.name,
+      event: 'deactivated',
+      active: false,
+      isLive: false,
+      runtime: null
+    });
 
     return res.status(200).json({
       status: 'success',
@@ -571,6 +608,15 @@ const deleteRule = async (req, res, next) => {
         }
       });
     }
+
+    emitRuleStatus({
+      graphId,
+      name: rule.name,
+      event: 'deleted',
+      active: false,
+      isLive: false,
+      runtime: null
+    });
 
     return res.status(200).json({
       status: 'success',
