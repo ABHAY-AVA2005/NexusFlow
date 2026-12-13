@@ -20,6 +20,8 @@ const { errorHandler, notFoundHandler } = require('../src/middleware/errorHandle
 const { getHealthStatus } = require('../src/controllers/health.controller');
 const { compileGraphToStream } = require('../src/compiler/graphCompiler');
 const Rule = require('../src/models/rule.model');
+const Alert = require('../src/models/alert.model');
+const NotificationLog = require('../src/models/notificationLog.model');
 const { initializeSocket } = require('../src/services/socketManager');
 const initDb = require('../src/config/initDb');
 
@@ -292,7 +294,11 @@ async function runTests() {
   console.log('\nTest 6: initDb.js');
   {
     const origRuleInit = Rule.init;
+    const origAlertInit = Alert.init;
+    const origNotificationLogInit = NotificationLog.init;
     Rule.init = async () => {};
+    Alert.init = async () => {};
+    NotificationLog.init = async () => {};
 
     try {
       // Scenario A: Fresh DB (creates timeseries collection + indexes)
@@ -339,6 +345,8 @@ async function runTests() {
       assert(resRegular.telemetryCollectionStatus === 'existing_collection', 'Safely leaves non-timeseries collection untouched');
     } finally {
       Rule.init = origRuleInit;
+      Alert.init = origAlertInit;
+      NotificationLog.init = origNotificationLogInit;
     }
   }
 

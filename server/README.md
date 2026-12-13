@@ -2,7 +2,7 @@
 
 High-speed IoT Telemetry and Analytics Engine.
 
-The NexusFlow backend is a **Node.js** service built with **Express 5**, **Socket.IO 4**, and **Mongoose 9** on top of a **MongoDB 7+ time-series** collection. It provides both a REST API for telemetry ingestion and a WebSocket layer for real-time telemetry broadcasting to connected dashboard clients.
+The NexusFlow backend is a **Node.js** service built with **Express 5**, **Socket.IO 4**, **RxJS 7**, and **Mongoose 9** on top of a **MongoDB 7+ time-series** collection. It provides REST and WebSocket ingestion, RxJS telemetry batching, a DAG visual rule compiler and live rule engine, alert lifecycle management, and real-time Socket.IO event broadcasting.
 
 ---
 
@@ -92,34 +92,55 @@ server/
 ├── .gitignore                         # Git exclusion rules
 │
 ├── src/
+│   ├── compiler/
+│   │   ├── graphCompiler.js           # Graph validation, topological sort, RxJS stream builder
+│   │   └── nodeOperators.js           # source, math, filter, action RxJS operators
+│   │
 │   ├── config/
 │   │   ├── env.js                     # Loads environment variables into a centralized config object
-│   │   └── db.js                      # Mongoose database connection management
+│   │   ├── db.js                      # Mongoose database connection management
+│   │   └── initDb.js                  # Time-Series collection & index initialization
 │   │
 │   ├── routes/
 │   │   ├── health.routes.js           # Express router for GET /health
-│   │   └── telemetry.routes.js        # Express router for POST /api/telemetry
+│   │   ├── telemetry.routes.js        # Express router for /api/telemetry & /api/telemetry/bulk
+│   │   ├── rule.routes.js             # Express router for /api/rules CRUD & lifecycle
+│   │   └── alert.routes.js            # Express router for /api/alerts history & lifecycle
 │   │
 │   ├── controllers/
 │   │   ├── health.controller.js       # Health check controller logic
-│   │   └── telemetry.controller.js    # Telemetry ingestion controller logic
+│   │   ├── telemetry.controller.js    # Single, bulk & historical telemetry controller
+│   │   ├── rule.controller.js         # Visual rule CRUD, activation & deactivation controller
+│   │   └── alert.controller.js        # Alert query, acknowledge & resolve controller
 │   │
 │   ├── middleware/
 │   │   ├── errorHandler.js            # 404 resource handler & centralized error handler
-│   │   └── validateTelemetry.js       # Express middleware wrapping the shared validator
+│   │   └── validateTelemetry.js       # Single & bulk telemetry validation middleware
 │   │
 │   ├── models/
-│   │   └── telemetry.model.js         # Mongoose schema for MongoDB Time-Series collection
+│   │   ├── telemetry.model.js         # Mongoose schema for MongoDB Time-Series collection
+│   │   ├── rule.model.js              # Visual Rule graph schema & pre-validate DAG checks
+│   │   ├── alert.model.js             # Alert schema with dedupeKey & query indexes
+│   │   └── notificationLog.model.js   # Sanitized webhook & SMS delivery logs
 │   │
 │   ├── services/
-│   └── socketManager.js               # Socket.IO connection handling & real-time telemetry processing
+│   │   ├── telemetryStream.service.js # Central read-only RxJS telemetry Subject
+│   │   ├── telemetryBatcher.service.js# Configurable RxJS buffer & insertMany batcher
+│   │   ├── liveRuleRegistry.service.js# In-memory active rule subscriptions & scoping
+│   │   ├── ruleHydration.service.js   # Restores persisted active rules on startup
+│   │   ├── alert.service.js           # Alert persistence, dedupe & notification orchestration
+│   │   ├── webhookNotifier.service.js # Trusted webhook delivery with exponential backoff
+│   │   ├── smsNotifier.service.js     # SMS provider abstraction & MockSmsProvider
+│   │   ├── notificationLog.service.js # Credential/token redaction & delivery logging
+│   │   └── socketManager.js           # Socket.IO server & telemetry/alert/rule broadcasters
 │   │
 │   └── validators/
-│       └── telemetryValidator.js      # Pure function validator for telemetry payloads
+│       └── telemetryValidator.js      # Pure validators for single and bulk telemetry payloads
 │
-└── tests/
-    ├── .gitkeep                       # Keeps tests folder tracked
-    └── socket.test.js                 # Integration test suite for Socket.IO, multi-client broadcast & MongoDB persistence
+├── scripts/
+│   └── loadTest.js                    # Bulk telemetry throughput & latency benchmark
+│
+└── tests/                             # 13 unit & integration test suites
 ```
 
 ---
@@ -171,6 +192,16 @@ All environment variables are loaded in `src/config/env.js`.
 | `NODE_ENV` | String | `development` | Runtime environment (`development`, `production`, `test`) |
 | `CLIENT_URL` | String | `http://localhost:3000` | Allowed client origin for CORS headers |
 | `MONGODB_URI` | String | `mongodb://localhost:27017/nexusflow` | Connection string for MongoDB database |
+| `JSON_BODY_LIMIT` | String | `10mb` | Express JSON body limit |
+| `TELEMETRY_BULK_MAX_ITEMS` | Number | `5000` | Maximum items allowed in `/api/telemetry/bulk` |
+| `TELEMETRY_BATCH_SIZE` | Number | `500` | Chunk / RxJS buffer batch size |
+| `TELEMETRY_BATCH_INTERVAL_MS` | Number | `100` | RxJS batcher flush interval in milliseconds |
+| `ALERT_WEBHOOK_URLS` | String | *(empty)* | Comma-separated trusted HTTP/HTTPS webhook destinations |
+| `ALERT_WEBHOOK_TIMEOUT_MS` | Number | `3000` | Per-attempt webhook timeout in ms |
+| `ALERT_NOTIFICATION_MAX_RETRIES` | Number | `3` | Retry count with exponential backoff |
+| `ALERT_NOTIFICATION_BACKOFF_MS` | Number | `250` | Base retry backoff delay in ms |
+| `ALERT_SMS_ENABLED` | Boolean | `false` | Enables `MockSmsProvider` dispatch |
+| `ALERT_SMS_RECIPIENTS` | String | *(empty)* | Comma-separated mock SMS recipient numbers |
 
 > **Security Note**: Never commit `.env` containing sensitive credentials to Git. `.env` is listed in `.gitignore`.
 
@@ -335,6 +366,27 @@ curl -X POST http://localhost:5000/api/telemetry \
 }
 ```
 
+### Additional Implemented Endpoints
+
+#### Bulk & Historical Telemetry (`/api/telemetry`)
+- `POST /api/telemetry/bulk` — Accepts a JSON array or `{ "records": [...] }` (up to `TELEMETRY_BULK_MAX_ITEMS`). Supports `?partial=true`, `?skipStream=true`, and `?buffered=true` (`202 Accepted` via RxJS `telemetryBatcher`).
+- `GET /api/telemetry` — Query historical readings with `deviceId`, `deviceType`, `location`, `from`/`startTime`, `to`/`endTime`, `minTemperature`, `maxTemperature`, `minPressure`, `maxPressure`, `minVibration`, `maxVibration`, `page`, `limit` (1–1000), and `sort` (`asc` | `desc`).
+
+#### Visual Rules (`/api/rules`)
+- `POST /api/rules` — Create a visual rule (`graphId`, `name`, optional `description`, `scope`, `nodes`, `edges`, defaulting to `active: false`).
+- `GET /api/rules` — List all rules (`?active=`, `?deviceId=`, `?location=`) enriched with `isLive` and `runtime`.
+- `GET /api/rules/:graphId` — Retrieve a single rule with `isLive` and `runtime`.
+- `PUT /api/rules/:graphId` — Update an inactive rule (`409 Conflict` if active; `graphId` is immutable).
+- `PATCH /api/rules/:graphId/activate` — Compile DAG and subscribe rule to central telemetry stream.
+- `PATCH /api/rules/:graphId/deactivate` — Detach rule subscription and mark inactive.
+- `DELETE /api/rules/:graphId` — Clean up active subscription and remove rule from MongoDB.
+
+#### Alerts (`/api/alerts`)
+- `GET /api/alerts` — Query alert history (`graphId`, `deviceId`, `severity`, `status`, `from`/`startTime`, `to`/`endTime`, `page`, `limit` 1–200, `sort`).
+- `GET /api/alerts/:id` — Retrieve single alert with sanitized `deliveryLogs`.
+- `PATCH /api/alerts/:id/acknowledge` — Transition `open` → `acknowledged`.
+- `PATCH /api/alerts/:id/resolve` — Transition `open`/`acknowledged` → `resolved` while preserving `acknowledgedAt`.
+
 ---
 
 ## 9. Example Telemetry JSON Payload
@@ -497,19 +549,30 @@ socket.on('telemetry:error', (error) => {
 
 ---
 
+### 4. `alert:new` (Server ➔ All Connected Clients)
+Emitted when an active rule action triggers and persists a new alert (`{ status: "success", data: { id, graphId, ruleName, deviceId, severity, message, status, triggeredValue, threshold, timestamp } }`).
+
+### 5. `rule:executed` (Server ➔ All Connected Clients)
+Emitted whenever a live rule evaluates a telemetry record (`{ status: "success", data: { graphId, name, active, isLive, executionCount, alertCount, lastAlertAt, activatedAt, alertTriggered, timestamp } }`).
+
+### 6. `rule:status` (Server ➔ All Connected Clients)
+Emitted when a rule is `created`, `updated`, `activated`, `deactivated`, or `deleted` (`{ status: "success", data: { graphId, name, event, active, isLive, runtime, timestamp } }`).
+
+---
+
 ## 12. Integration Testing Instructions
 
-The test suite runs an end-to-end integration test against a live HTTP + Socket.IO server and a real MongoDB instance.
+The backend test suite runs 13 unit and integration test scripts sequentially (requiring MongoDB on `MONGODB_URI`):
 
 ### Run Command
 ```bash
 # From server/ directory
 npm test
-# Equivalent to:
-node tests/socket.test.js
 ```
 
-### What the Suite Tests
+Targeted scripts: `npm run test:rules`, `npm run test:phase1`, `npm run test:phase2`, `npm run test:phase3`, `npm run test:rest`, `npm run test:hydration`, and `npm run benchmark`.
+
+### Historical Socket.IO Suite Summary (`tests/socket.test.js`)
 1. **Test 1 — Client connection**: Confirms client connects and receives a valid socket ID.
 2. **Test 2 — Client disconnection**: Confirms orderly socket disconnection and resource release.
 3. **Test 3 — Invalid telemetry rejection**: Confirms `telemetry:error` event emission and negative acknowledgement callback with error details.
@@ -599,7 +662,9 @@ Test 6: MongoDB persistence verification
 
 ---
 
-## 15. RxJS Integration Readiness Proposal
+## 15. Implemented Reactive Rule & Alerting Architecture (Supersedes Week 1 Proposal)
+
+> The Week 1 proposal below has since been implemented across Phases 1–3 and Days 5–7 (`graphCompiler.js`, `nodeOperators.js`, `rule.model.js`, `liveRuleRegistry.service.js`, `ruleHydration.service.js`, `alert.service.js`, `webhookNotifier.service.js`, `smsNotifier.service.js`, and `ruleSocketEvents.test.js`).
 
 ### Context & Scope
 NexusFlow includes a visual rule engine workflow. Team lead Abhay owns the graph compiler that translates visual node-link rule graphs into executable rule representations. This proposal outlines how RxJS can integrate with the backend telemetry ingestion pipeline **without** modifying existing Socket.IO event names, without inventing the graph JSON contract, and without preemptively implementing the compiler.

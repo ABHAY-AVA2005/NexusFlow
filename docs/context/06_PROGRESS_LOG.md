@@ -815,3 +815,55 @@ The following tasks remain pending and will proceed once the compiler contract i
 - **Model Stability**: Mongoose schema and hooks in `rule.model.js` completely unchanged.
 - **Controller Contracts Preserved**: All 7 CRUD endpoints retain existing contracts and error-sanitization guards.
 - **Unstaged Working Tree**: No files staged or committed; ready for Senior Engineer review.
+
+---
+
+## Day 5 (Phase 5) — Visual Rule Builder Using React Flow
+
+| Metadata | Details |
+| :--- | :--- |
+| **Activity** | React Flow Visual Rule Editor, Node Configuration, Graph Validation & Backend Rule API Integration |
+| **Branch** | `kajal-backend` |
+| **Commit** | Included in `c2aaa87` (`feat: complete visual rule builder and real-time updates`) |
+| **Status** | Completed & Verified |
+
+### Completed Work
+- Installed `@xyflow/react` (`^13.1.0`) in `client/` and added `Rules` navigation to `client/src/components/Layout.jsx` while preserving `Overview`, `Telemetry`, and `Alerts`.
+- Created [client/src/utils/ruleGraph.js](file:///d:/NexusFlow/client/src/utils/ruleGraph.js) matching backend `nodeOperators.js`, `graphCompiler.js`, `rule.model.js`, and `shared/graph-schema.json` (`source`, `math`, `filter`, `action`), including DAG/cycle validation and React Flow ↔ backend mapping.
+- Created reusable visual builder components under `client/src/components/rules/` (`NodePalette.jsx`, `RuleFlowCanvas.jsx`, `RuleFlowNode.jsx`, `NodeConfigPanel.jsx`) and the `RulesPage.jsx` workspace.
+- Connected `client/src/services/api.js` to all 7 `/api/rules` REST endpoints (`POST`, `GET`, `GET/:graphId`, `PUT/:graphId`, `PATCH/:graphId/activate`, `PATCH/:graphId/deactivate`, `DELETE/:graphId`).
+- Verified drag-and-drop node creation, connections, configuration validation, rule CRUD, activate/deactivate lifecycle, deletion, and live telemetry alert generation through a visually authored rule.
+
+---
+
+## Day 6 — Stabilization, Bundle Optimization & Real-Time Rule Updates
+
+| Metadata | Details |
+| :--- | :--- |
+| **Activity** | Frontend Lazy Loading, Socket.IO `rule:executed` / `rule:status` Live Sync, UI Polish & E2E Verification |
+| **Branch** | `kajal-backend` |
+| **Commit** | Included in `c2aaa87` (`feat: complete visual rule builder and real-time updates`) |
+| **Status** | Completed & Verified |
+
+### Completed Work
+- Converted `RulesPage` in `client/src/App.jsx` to `React.lazy()` + `Suspense`, splitting React Flow into an on-demand async chunk (`RulesPage-*.js` ~299 kB, `RulesPage-*.css` ~15 kB) and reducing the initial bundle to ~315 kB with zero Vite size warnings.
+- Added `emitRuleExecution` (`rule:executed`) and `emitRuleStatus` (`rule:status`) in `server/src/services/socketManager.js`, wired `onResult` in `liveRuleRegistry.service.js` / `alert.service.js`, and emitted lifecycle status events from `rule.controller.js`.
+- Updated `client/src/hooks/useSocket.js`, `client/src/App.jsx`, and `client/src/pages/RulesPage.jsx` to update `executionCount`, `alertCount`, and `active`/`isLive` status in real time without polling.
+- Repositioned the compact React Flow `MiniMap` (`128x84`, `position="top-right"`) and wrapped Saved Visual Rules table actions so delete `Confirm`/`Cancel` buttons remain visible without horizontal clipping.
+
+---
+
+## Day 7 — Testing, Bug Fixing & Documentation
+
+| Metadata | Details |
+| :--- | :--- |
+| **Activity** | Fix `phase1Stabilization.test.js`, Add Socket.IO & Vitest Tests, Add `ErrorBoundary`, Write Root `README.md` & Update Docs |
+| **Branch** | `kajal-backend` |
+| **Status** | Completed & Verified |
+
+### Completed Work
+- **Critical Test Fix (`server/tests/phase1Stabilization.test.js`)**: Added `Alert.init` and `NotificationLog.init` stubs (restored in `try/finally`) in Test 6 (`initDb.js`) so the test no longer exits early and executes all 31 assertions with proper pass/fail reporting.
+- **Socket.IO Rule Event Tests (`server/tests/ruleSocketEvents.test.js`)**: Added 47-assertion integration suite covering `rule:status` (`created`, `updated`, `activated`, `deactivated`, `deleted`), `rule:executed` (`executionCount`, `alertCount`, `alertTriggered`), post-deactivation silence, and uninitialized IO guards; added to `server/package.json` `test` and `test:rules` scripts.
+- **Frontend Unit Tests (`client/src/utils/ruleGraph.test.js`)**: Installed Vitest and added 10 unit tests covering graph validation, duplicate node IDs, invalid connections, cycle detection, Source/Action constraints, config validation, and bidirectional React Flow ↔ backend mapping.
+- **React ErrorBoundary (`client/src/components/ErrorBoundary.jsx`)**: Integrated error boundary around page views and the lazy-loaded `RulesPage` in `client/src/App.jsx` with retry and return-to-overview controls.
+- **Documentation**: Created root [README.md](file:///d:/NexusFlow/README.md) and updated [server/README.md](file:///d:/NexusFlow/server/README.md) and [06_PROGRESS_LOG.md](file:///d:/NexusFlow/docs/context/06_PROGRESS_LOG.md) to reflect actual implementation across Phases 1–5 and Days 5–7.

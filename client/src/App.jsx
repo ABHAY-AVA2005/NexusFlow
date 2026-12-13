@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { Bell, X } from 'lucide-react';
 import { Layout } from './components/Layout';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoadingState } from './components/StateNotice';
 import { StatusBadge } from './components/StatusBadge';
 import { DashboardPage } from './pages/DashboardPage';
@@ -243,47 +244,60 @@ export default function App() {
         </div>
       )}
 
-      {activePage === 'dashboard' && (
-        <DashboardPage
-          health={health}
-          socketStatus={socketStatus}
-          loading={loading}
-          error={error}
-          rules={rules}
-          telemetryRecords={telemetryRecords}
-          totalDevices={totalDevices}
-          alerts={alerts}
-          totalAlerts={totalAlerts}
-          openAlertsCount={openAlertsCount}
-          onRetry={() => loadDashboardData()}
-          onNavigate={setActivePage}
-        />
-      )}
-
-      {activePage === 'telemetry' && (
-        <TelemetryPage
-          liveTelemetryEvent={liveTelemetryEvent}
-          refreshSignal={refreshSignal}
-        />
-      )}
-
-      {activePage === 'rules' && (
-        <Suspense fallback={<LoadingState message="Loading visual rule builder..." />}>
-          <RulesPage
-            liveRuleEvent={liveRuleEvent}
-            refreshSignal={refreshSignal}
-            onRulesMutated={() => loadDashboardData({ silent: true })}
+      <ErrorBoundary
+        resetKey={activePage}
+        onRetry={() => setRefreshSignal((s) => s + 1)}
+        onReturnHome={() => setActivePage('dashboard')}
+      >
+        {activePage === 'dashboard' && (
+          <DashboardPage
+            health={health}
+            socketStatus={socketStatus}
+            loading={loading}
+            error={error}
+            rules={rules}
+            telemetryRecords={telemetryRecords}
+            totalDevices={totalDevices}
+            alerts={alerts}
+            totalAlerts={totalAlerts}
+            openAlertsCount={openAlertsCount}
+            onRetry={() => loadDashboardData()}
+            onNavigate={setActivePage}
           />
-        </Suspense>
-      )}
+        )}
 
-      {activePage === 'alerts' && (
-        <AlertsPage
-          liveAlertEvent={liveAlertEvent}
-          refreshSignal={refreshSignal}
-          onAlertsMutated={() => loadDashboardData({ silent: true })}
-        />
-      )}
+        {activePage === 'telemetry' && (
+          <TelemetryPage
+            liveTelemetryEvent={liveTelemetryEvent}
+            refreshSignal={refreshSignal}
+          />
+        )}
+
+        {activePage === 'rules' && (
+          <ErrorBoundary
+            fallbackTitle="Unable to load Visual Rule Builder"
+            resetKey={refreshSignal}
+            onRetry={() => setRefreshSignal((s) => s + 1)}
+            onReturnHome={() => setActivePage('dashboard')}
+          >
+            <Suspense fallback={<LoadingState message="Loading visual rule builder..." />}>
+              <RulesPage
+                liveRuleEvent={liveRuleEvent}
+                refreshSignal={refreshSignal}
+                onRulesMutated={() => loadDashboardData({ silent: true })}
+              />
+            </Suspense>
+          </ErrorBoundary>
+        )}
+
+        {activePage === 'alerts' && (
+          <AlertsPage
+            liveAlertEvent={liveAlertEvent}
+            refreshSignal={refreshSignal}
+            onAlertsMutated={() => loadDashboardData({ silent: true })}
+          />
+        )}
+      </ErrorBoundary>
     </Layout>
   );
 }
