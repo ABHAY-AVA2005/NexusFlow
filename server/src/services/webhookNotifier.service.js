@@ -9,6 +9,7 @@
  * @module services/webhookNotifier.service
  */
 
+const net = require('net');
 const config = require('../config/env');
 const {
   recordDeliveryAttempt,
@@ -21,18 +22,64 @@ const defaultSleep = (ms) => new Promise((resolve) => {
   if (typeof timer.unref === 'function') timer.unref();
 });
 
+const isPrivateOrMetadataHost = (hostname) => {
+  const cleanHost = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!cleanHost) return true;
+
+  if (
+    cleanHost === 'localhost' ||
+    cleanHost.endsWith('.localhost') ||
+    cleanHost === 'metadata.google.internal' ||
+    cleanHost === 'metadata'
+  ) {
+    return true;
+  }
+
+  const ipVersion = net.isIP(cleanHost);
+  if (ipVersion === 4) {
+    const parts = cleanHost.split('.').map(Number);
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true; // Cloud metadata / link-local
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  } else if (ipVersion === 6) {
+    if (cleanHost === '::' || cleanHost === '::1') return true;
+    if (cleanHost.startsWith('fe80:') || cleanHost.startsWith('fc') || cleanHost.startsWith('fd')) {
+      return true;
+    }
+    if (cleanHost.startsWith('::ffff:')) {
+      return isPrivateOrMetadataHost(cleanHost.slice(7));
+    }
+  }
+
+  return false;
+};
+
 /**
- * Validates that a configured webhook destination uses http/https.
- * Rejects empty, non-http(s), or unparseable URLs.
+ * Validates that a configured webhook destination uses http/https,
+ * carries no embedded URL credentials, and does not target private/metadata hosts
+ * unless explicitly permitted.
  *
  * @param {string} rawUrl
+ * @param {object} [options={}]
  * @returns {URL|null}
  */
-const parseTrustedWebhookUrl = (rawUrl) => {
+const parseTrustedWebhookUrl = (rawUrl, options = {}) => {
   if (!rawUrl || typeof rawUrl !== 'string') return null;
   try {
     const parsed = new URL(rawUrl.trim());
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    if (parsed.username || parsed.password) {
+      return null;
+    }
+    const allowPrivate = options.allowPrivate !== undefined
+      ? Boolean(options.allowPrivate)
+      : config.alertWebhookAllowPrivate;
+    if (!allowPrivate && isPrivateOrMetadataHost(parsed.hostname)) {
       return null;
     }
     return parsed;
@@ -76,6 +123,7 @@ const defaultHttpClient = async (url, { body, timeoutMs }) => {
         'User-Agent': 'NexusFlow-Alert-Webhook/1.0'
       },
       body: JSON.stringify(body),
+      redirect: 'error',
       signal: controller.signal
     });
     return { ok: response.ok, status: response.status };
@@ -88,7 +136,7 @@ const defaultHttpClient = async (url, { body, timeoutMs }) => {
  * Sends a single webhook notification with exponential backoff retries.
  */
 const deliverToSingleWebhook = async (alert, targetUrl, options = {}) => {
-  const parsedUrl = parseTrustedWebhookUrl(targetUrl);
+  const parsedUrl = parseTrustedWebhookUrl(targetUrl, options);
   const safeDest = sanitizeDestination(targetUrl);
 
   if (!parsedUrl) {

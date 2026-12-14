@@ -189,16 +189,28 @@ const getTelemetryHistory = async (req, res, next) => {
     const errors = [];
     const filter = {};
 
-    if (req.query.deviceId !== undefined && String(req.query.deviceId).trim() !== '') {
-      filter['metadata.deviceId'] = String(req.query.deviceId).trim();
+    if (req.query.deviceId !== undefined && req.query.deviceId !== '') {
+      if (typeof req.query.deviceId !== 'string') {
+        errors.push('deviceId must be a string.');
+      } else if (req.query.deviceId.trim() !== '') {
+        filter['metadata.deviceId'] = req.query.deviceId.trim();
+      }
     }
 
-    if (req.query.deviceType !== undefined && String(req.query.deviceType).trim() !== '') {
-      filter['metadata.deviceType'] = String(req.query.deviceType).trim();
+    if (req.query.deviceType !== undefined && req.query.deviceType !== '') {
+      if (typeof req.query.deviceType !== 'string') {
+        errors.push('deviceType must be a string.');
+      } else if (req.query.deviceType.trim() !== '') {
+        filter['metadata.deviceType'] = req.query.deviceType.trim();
+      }
     }
 
-    if (req.query.location !== undefined && String(req.query.location).trim() !== '') {
-      filter['metadata.location'] = String(req.query.location).trim();
+    if (req.query.location !== undefined && req.query.location !== '') {
+      if (typeof req.query.location !== 'string') {
+        errors.push('location must be a string.');
+      } else if (req.query.location.trim() !== '') {
+        filter['metadata.location'] = req.query.location.trim();
+      }
     }
 
     // Time range filters (support from/to and startTime/endTime aliases)

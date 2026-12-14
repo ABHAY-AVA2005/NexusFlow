@@ -18,6 +18,7 @@ const telemetryRoutes = require('./src/routes/telemetry.routes');
 const ruleRoutes = require('./src/routes/rule.routes');
 const alertRoutes = require('./src/routes/alert.routes');
 const { notFoundHandler, errorHandler } = require('./src/middleware/errorHandler');
+const { securityHeaders, createRateLimiter, createApiKeyAuth } = require('./src/middleware/security');
 const { initializeSocket } = require('./src/services/socketManager');
 const { hydrateRules } = require('./src/services/ruleHydration.service');
 const liveRuleRegistry = require('./src/services/liveRuleRegistry.service');
@@ -26,14 +27,18 @@ const { flushPendingAlerts } = require('./src/services/alert.service');
 
 // Initialize Express application
 const app = express();
+app.disable('x-powered-by');
 
 // ==========================================
 // Middleware Configuration
 // ==========================================
 
+// Security headers for API responses
+app.use(securityHeaders);
+
 // Enable Cross-Origin Resource Sharing (CORS)
 app.use(cors({
-  origin: config.clientUrl,
+  origin: config.corsOrigin,
   credentials: true
 }));
 
@@ -42,6 +47,24 @@ app.use(express.json({ limit: config.jsonBodyLimit }));
 
 // Parse incoming URL-encoded bodies
 app.use(express.urlencoded({ extended: true, limit: config.jsonBodyLimit }));
+
+// Rate limiting (higher ceiling for high-throughput telemetry ingestion)
+const telemetryRateLimiter = createRateLimiter({
+  windowMs: config.rateLimitWindowMs,
+  maxRequests: config.rateLimitTelemetryMax,
+  skip: () => !config.rateLimitEnabled
+});
+
+const apiRateLimiter = createRateLimiter({
+  windowMs: config.rateLimitWindowMs,
+  maxRequests: config.rateLimitMaxRequests,
+  skip: (req) => !config.rateLimitEnabled || req.path.startsWith('/telemetry')
+});
+
+const apiKeyAuth = createApiKeyAuth();
+
+app.use('/api/telemetry', telemetryRateLimiter);
+app.use('/api', apiRateLimiter, apiKeyAuth);
 
 // ==========================================
 // Routes Configuration
@@ -89,6 +112,19 @@ let isShuttingDown = false;
 
 const startServer = async () => {
   try {
+    // Monitor runtime MongoDB connection state transitions
+    mongoose.connection.on('disconnected', () => {
+      if (!isShuttingDown) {
+        console.warn('[MongoDB] Connection lost. Waiting for automatic reconnection...');
+      }
+    });
+    mongoose.connection.on('reconnected', () => {
+      console.log('[MongoDB] Connection re-established.');
+    });
+    mongoose.connection.on('error', (err) => {
+      console.error(`[MongoDB] Connection error: ${err.message}`);
+    });
+
     // Connect to MongoDB before starting the HTTP server
     await connectDB();
 
@@ -192,6 +228,9 @@ const gracefulShutdown = async (signal) => {
     } catch (dbErr) {
       console.error(`Error closing MongoDB connection during shutdown: ${dbErr.message}`);
     }
+
+    telemetryRateLimiter.stop();
+    apiRateLimiter.stop();
 
     clearTimeout(forceExitTimer);
     console.log('Graceful shutdown completed successfully.');

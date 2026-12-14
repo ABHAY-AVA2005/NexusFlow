@@ -19,6 +19,7 @@
 
 const { Server } = require('socket.io');
 const config = require('../config/env');
+const { isAuthorizedSocket } = require('../middleware/security');
 const { validateTelemetryData } = require('../validators/telemetryValidator');
 const Telemetry = require('../models/telemetry.model');
 const { publishTelemetry } = require('./telemetryStream.service');
@@ -194,13 +195,21 @@ const clearSocketState = () => {
  */
 const initializeSocket = (httpServer) => {
   // Create the Socket.IO server.
-  // cors: allows the same origin as Express so dashboard clients can connect.
+  // cors: allows the same origin(s) as Express so dashboard clients can connect.
   const io = new Server(httpServer, {
     cors: {
-      origin: config.clientUrl,
+      origin: config.corsOrigin || config.clientUrl,
       methods: ['GET', 'POST'],
       credentials: true
     }
+  });
+
+  // Enforce optional API key authentication during Socket.IO handshake when configured
+  io.use((socket, next) => {
+    if (!isAuthorizedSocket(socket)) {
+      return next(new Error('Unauthorized: valid API key required.'));
+    }
+    return next();
   });
 
   _io = io;
@@ -293,17 +302,20 @@ const initializeSocket = (httpServer) => {
       } catch (error) {
         // Database write failed — do NOT broadcast partial data.
         console.error(`[Socket.IO] Database error for socket ${socket.id}:`, error.message);
+        const safeDetail = config.nodeEnv === 'production'
+          ? 'Database persistence error.'
+          : error.message;
 
         socket.emit('telemetry:error', {
           status: 'error',
           message: 'Failed to persist telemetry data.',
-          detail: error.message
+          detail: safeDetail
         });
 
         ack({
           status: 'error',
           message: 'Failed to persist telemetry data.',
-          detail: error.message
+          detail: safeDetail
         });
       }
     });

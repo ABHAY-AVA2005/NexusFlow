@@ -32,6 +32,7 @@ async function request(path, options = {}) {
       method: options.method || 'GET',
       headers: {
         'Content-Type': 'application/json',
+        ...(config.apiKey ? { 'X-API-Key': config.apiKey } : {}),
         ...(options.headers || {})
       },
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,

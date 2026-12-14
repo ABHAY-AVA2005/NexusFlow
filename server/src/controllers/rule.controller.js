@@ -34,15 +34,21 @@ const createRule = async (req, res, next) => {
       });
     }
 
-    const graphId = (payload.graphId || '').toString().trim();
+    const graphId = typeof payload.graphId === 'string' ? payload.graphId.trim() : '';
     if (!graphId) {
       return res.status(400).json({
         status: 'error',
         message: 'graphId is required and must be a non-empty string.'
       });
     }
+    if (/\s/.test(graphId)) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'graphId cannot contain whitespace.'
+      });
+    }
 
-    const name = (payload.name || '').toString().trim();
+    const name = typeof payload.name === 'string' ? payload.name.trim() : '';
     if (!name) {
       return res.status(400).json({
         status: 'error',
@@ -50,11 +56,35 @@ const createRule = async (req, res, next) => {
       });
     }
 
+    if (payload.nodes !== undefined && !Array.isArray(payload.nodes)) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'nodes must be an array.'
+      });
+    }
+
+    if (payload.edges !== undefined && !Array.isArray(payload.edges)) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'edges must be an array.'
+      });
+    }
+
+    if (
+      payload.scope !== undefined &&
+      (!payload.scope || typeof payload.scope !== 'object' || Array.isArray(payload.scope))
+    ) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'scope must be a JSON object.'
+      });
+    }
+
     // Never allow client to inject internal fields or force active on create
     const ruleDoc = new Rule({
       graphId,
       name,
-      description: payload.description ? String(payload.description).trim() : '',
+      description: typeof payload.description === 'string' ? payload.description.trim() : '',
       scope: payload.scope || undefined,
       nodes: payload.nodes || [],
       edges: payload.edges || [],
@@ -112,15 +142,44 @@ const getAllRules = async (req, res, next) => {
   try {
     const query = {};
 
-    if (req.query.active !== undefined) {
-      query.active = req.query.active === 'true';
+    if (req.query.active !== undefined && req.query.active !== '') {
+      const rawActive = typeof req.query.active === 'string' ? req.query.active.trim().toLowerCase() : '';
+      if (rawActive !== 'true' && rawActive !== 'false') {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Query parameter "active" must be "true" or "false".'
+        });
+      }
+      query.active = rawActive === 'true';
     }
 
-    if (req.query.deviceId && typeof req.query.deviceId === 'string') {
+    if (req.query.deviceId !== undefined && req.query.deviceId !== '') {
+      if (typeof req.query.deviceId !== 'string') {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Query parameter "deviceId" must be a string.'
+        });
+      }
       query['scope.deviceId'] = req.query.deviceId.trim();
     }
 
-    if (req.query.location && typeof req.query.location === 'string') {
+    if (req.query.deviceType !== undefined && req.query.deviceType !== '') {
+      if (typeof req.query.deviceType !== 'string') {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Query parameter "deviceType" must be a string.'
+        });
+      }
+      query['scope.deviceType'] = req.query.deviceType.trim();
+    }
+
+    if (req.query.location !== undefined && req.query.location !== '') {
+      if (typeof req.query.location !== 'string') {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Query parameter "location" must be a string.'
+        });
+      }
       query['scope.location'] = req.query.location.trim();
     }
 
@@ -238,7 +297,7 @@ const updateRule = async (req, res, next) => {
 
     // Apply mutable fields only
     if (payload.name !== undefined) {
-      const name = payload.name.toString().trim();
+      const name = typeof payload.name === 'string' ? payload.name.trim() : '';
       if (!name) {
         return res.status(400).json({
           status: 'error',
@@ -249,18 +308,42 @@ const updateRule = async (req, res, next) => {
     }
 
     if (payload.description !== undefined) {
-      rule.description = String(payload.description).trim();
+      if (typeof payload.description !== 'string') {
+        return res.status(400).json({
+          status: 'error',
+          message: 'description must be a string.'
+        });
+      }
+      rule.description = payload.description.trim();
     }
 
     if (payload.scope !== undefined) {
+      if (!payload.scope || typeof payload.scope !== 'object' || Array.isArray(payload.scope)) {
+        return res.status(400).json({
+          status: 'error',
+          message: 'scope must be a JSON object.'
+        });
+      }
       rule.scope = payload.scope;
     }
 
     if (payload.nodes !== undefined) {
+      if (!Array.isArray(payload.nodes)) {
+        return res.status(400).json({
+          status: 'error',
+          message: 'nodes must be an array.'
+        });
+      }
       rule.nodes = payload.nodes;
     }
 
     if (payload.edges !== undefined) {
+      if (!Array.isArray(payload.edges)) {
+        return res.status(400).json({
+          status: 'error',
+          message: 'edges must be an array.'
+        });
+      }
       rule.edges = payload.edges;
     }
 

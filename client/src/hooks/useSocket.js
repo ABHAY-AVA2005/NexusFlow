@@ -41,6 +41,7 @@ export function useSocket({
     const socket = io(config.socketUrl, {
       transports: ['websocket', 'polling'],
       withCredentials: true,
+      ...(config.apiKey ? { auth: { apiKey: config.apiKey } } : {}),
       reconnection: true,
       reconnectionAttempts: Infinity,
       reconnectionDelay: 1500

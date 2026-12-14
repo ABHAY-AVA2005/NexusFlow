@@ -60,7 +60,9 @@ const errorHandler = (err, req, res, next) => {
 
   return res.status(statusCode).json({
     status: 'error',
-    message: err.message || 'Internal Server Error',
+    message: (!isDev && statusCode >= 500)
+      ? 'Internal Server Error'
+      : (err.message || 'Internal Server Error'),
     ...(isDev && { stack: err.stack })
   });
 };
