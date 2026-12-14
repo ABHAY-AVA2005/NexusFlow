@@ -149,7 +149,17 @@ function RulesWorkspace({ liveRuleEvent, refreshSignal, onRulesMutated }) {
     if (liveRuleEvent.kind === 'status') {
       if (liveRuleEvent.event === 'deleted') {
         setRules((prev) => prev.filter((rule) => rule.graphId !== liveRuleEvent.graphId));
+        setDraft((prev) => {
+          if (prev.mode === 'edit' && prev.graphId === liveRuleEvent.graphId) {
+            return createEmptyRuleDraft(true);
+          }
+          return prev;
+        });
         return;
+      }
+
+      if (liveRuleEvent.event === 'created' || liveRuleEvent.event === 'updated') {
+        loadRulesList({ silent: true });
       }
 
       setRules((prev) =>
@@ -179,7 +189,7 @@ function RulesWorkspace({ liveRuleEvent, refreshSignal, onRulesMutated }) {
         };
       });
     }
-  }, [liveRuleEvent]);
+  }, [liveRuleEvent, loadRulesList]);
 
   const clearFeedback = () => {
     setValidationErrors([]);

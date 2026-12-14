@@ -55,6 +55,16 @@ export function NodeConfigPanel({
   }
 
   const meta = getNodeMeta(node.type);
+  const baseline = toDraftState(node);
+  const hasPendingEdits =
+    draft.label !== baseline.label ||
+    draft.field !== baseline.field ||
+    draft.factor !== baseline.factor ||
+    draft.minimum !== baseline.minimum ||
+    draft.maximum !== baseline.maximum ||
+    draft.threshold !== baseline.threshold ||
+    draft.severity !== baseline.severity ||
+    draft.message !== baseline.message;
 
   // Include current field if a loaded rule uses a custom field name
   const fieldOptions =
@@ -336,6 +346,13 @@ export function NodeConfigPanel({
             />
           </label>
         </>
+      )}
+
+      {!disabled && hasPendingEdits && (
+        <div className="config-lock-notice" role="status">
+          <AlertCircle size={14} />
+          <span>Unsaved node edits. Click &ldquo;Save Node&rdquo; to apply to the graph.</span>
+        </div>
       )}
 
       {!disabled && (

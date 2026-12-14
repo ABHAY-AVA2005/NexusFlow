@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, X } from 'lucide-react';
 import { Layout } from './components/Layout';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -32,6 +32,7 @@ export default function App() {
   const [liveTelemetryEvent, setLiveTelemetryEvent] = useState(null);
   const [liveRuleEvent, setLiveRuleEvent] = useState(null);
   const [liveAlertToast, setLiveAlertToast] = useState(null);
+  const seenAlertIdsRef = useRef(new Set());
 
   const loadDashboardData = useCallback(async ({ silent = false } = {}) => {
     if (!silent) setLoading(true);
@@ -56,9 +57,14 @@ export default function App() {
         fetchAlerts({ status: 'open', limit: 1 })
       ]);
 
+      const nextAlerts = Array.isArray(alertsRes.data) ? alertsRes.data : [];
+      for (const a of nextAlerts) {
+        const id = a._id || a.id;
+        if (id) seenAlertIdsRef.current.add(id);
+      }
       setTelemetryRecords(Array.isArray(telemetryRes.data) ? telemetryRes.data : []);
       setRules(Array.isArray(rulesRes.data) ? rulesRes.data : []);
-      setAlerts(Array.isArray(alertsRes.data) ? alertsRes.data : []);
+      setAlerts(nextAlerts);
       setTotalAlerts(alertsRes.pagination?.total ?? 0);
       setOpenAlertsCount(openAlertsRes.pagination?.total ?? 0);
     } catch (err) {
@@ -92,17 +98,23 @@ export default function App() {
     setLiveAlertEvent(normalized);
     setLiveAlertToast(normalized);
 
-    setAlerts((prev) => {
-      const id = normalized._id;
-      if (id && prev.some((a) => (a._id || a.id) === id)) {
-        return prev;
+    const id = normalized._id;
+    if (id && seenAlertIdsRef.current.has(id)) {
+      return;
+    }
+    if (id) {
+      seenAlertIdsRef.current.add(id);
+      if (seenAlertIdsRef.current.size > 500) {
+        const oldest = seenAlertIdsRef.current.values().next().value;
+        seenAlertIdsRef.current.delete(oldest);
       }
-      setTotalAlerts((c) => c + 1);
-      if ((normalized.status || 'open') === 'open') {
-        setOpenAlertsCount((c) => c + 1);
-      }
-      return [normalized, ...prev].slice(0, 10);
-    });
+    }
+
+    setTotalAlerts((c) => c + 1);
+    if ((normalized.status || 'open') === 'open') {
+      setOpenAlertsCount((c) => c + 1);
+    }
+    setAlerts((prev) => [normalized, ...prev].slice(0, 10));
   }, []);
 
   const handleTelemetryReceived = useCallback((incomingTelemetry) => {

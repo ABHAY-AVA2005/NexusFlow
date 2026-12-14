@@ -13,6 +13,10 @@ const INITIAL_FILTERS = {
   to: '',
   minTemperature: '',
   maxTemperature: '',
+  minPressure: '',
+  maxPressure: '',
+  minVibration: '',
+  maxVibration: '',
   sort: 'desc',
   limit: '25'
 };
@@ -44,6 +48,10 @@ export function TelemetryPage({ liveTelemetryEvent, refreshSignal }) {
         location: filters.location,
         minTemperature: filters.minTemperature,
         maxTemperature: filters.maxTemperature,
+        minPressure: filters.minPressure,
+        maxPressure: filters.maxPressure,
+        minVibration: filters.minVibration,
+        maxVibration: filters.maxVibration,
         from: filters.from ? new Date(filters.from).toISOString() : '',
         to: filters.to ? new Date(filters.to).toISOString() : ''
       };
@@ -75,7 +83,11 @@ export function TelemetryPage({ liveTelemetryEvent, refreshSignal }) {
       appliedFilters.from ||
       appliedFilters.to ||
       appliedFilters.minTemperature ||
-      appliedFilters.maxTemperature;
+      appliedFilters.maxTemperature ||
+      appliedFilters.minPressure ||
+      appliedFilters.maxPressure ||
+      appliedFilters.minVibration ||
+      appliedFilters.maxVibration;
 
     if (page === 1 && appliedFilters.sort === 'desc' && !hasFilters) {
       const incomingId = liveTelemetryEvent.id || liveTelemetryEvent._id;
@@ -196,6 +208,54 @@ export function TelemetryPage({ liveTelemetryEvent, refreshSignal }) {
               value={draftFilters.maxTemperature}
               onChange={handleInputChange}
               placeholder="e.g. 120"
+            />
+          </label>
+
+          <label className="field">
+            <span>Min Pressure</span>
+            <input
+              type="number"
+              step="any"
+              name="minPressure"
+              value={draftFilters.minPressure}
+              onChange={handleInputChange}
+              placeholder="e.g. 90"
+            />
+          </label>
+
+          <label className="field">
+            <span>Max Pressure</span>
+            <input
+              type="number"
+              step="any"
+              name="maxPressure"
+              value={draftFilters.maxPressure}
+              onChange={handleInputChange}
+              placeholder="e.g. 120"
+            />
+          </label>
+
+          <label className="field">
+            <span>Min Vibration</span>
+            <input
+              type="number"
+              step="any"
+              name="minVibration"
+              value={draftFilters.minVibration}
+              onChange={handleInputChange}
+              placeholder="e.g. 0.01"
+            />
+          </label>
+
+          <label className="field">
+            <span>Max Vibration</span>
+            <input
+              type="number"
+              step="any"
+              name="maxVibration"
+              value={draftFilters.maxVibration}
+              onChange={handleInputChange}
+              placeholder="e.g. 1.0"
             />
           </label>
 

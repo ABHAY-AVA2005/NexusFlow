@@ -36,8 +36,8 @@ export function AlertsPage({ liveAlertEvent, refreshSignal, onAlertsMutated }) {
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState('');
 
-  const loadAlerts = useCallback(async (targetPage, filters) => {
-    setLoading(true);
+  const loadAlerts = useCallback(async (targetPage, filters, { silent = false } = {}) => {
+    if (!silent) setLoading(true);
     setError('');
 
     try {
@@ -55,7 +55,7 @@ export function AlertsPage({ liveAlertEvent, refreshSignal, onAlertsMutated }) {
     } catch (err) {
       setError(err.message || 'Failed to load alert history.');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
@@ -74,7 +74,7 @@ export function AlertsPage({ liveAlertEvent, refreshSignal, onAlertsMutated }) {
       (!appliedFilters.status || liveAlertEvent.status === appliedFilters.status);
 
     if (matchesFilters && page === 1 && appliedFilters.sort === 'newest') {
-      loadAlerts(1, appliedFilters);
+      loadAlerts(1, appliedFilters, { silent: true });
     }
   }, [liveAlertEvent, page, appliedFilters, loadAlerts]);
 
