@@ -867,3 +867,29 @@ The following tasks remain pending and will proceed once the compiler contract i
 - **Frontend Unit Tests (`client/src/utils/ruleGraph.test.js`)**: Installed Vitest and added 10 unit tests covering graph validation, duplicate node IDs, invalid connections, cycle detection, Source/Action constraints, config validation, and bidirectional React Flow ↔ backend mapping.
 - **React ErrorBoundary (`client/src/components/ErrorBoundary.jsx`)**: Integrated error boundary around page views and the lazy-loaded `RulesPage` in `client/src/App.jsx` with retry and return-to-overview controls.
 - **Documentation**: Created root [README.md](file:///d:/NexusFlow/README.md) and updated [server/README.md](file:///d:/NexusFlow/server/README.md) and [06_PROGRESS_LOG.md](file:///d:/NexusFlow/docs/context/06_PROGRESS_LOG.md) to reflect actual implementation across Phases 1–5 and Days 5–7.
+
+---
+
+## Final Stabilization, Security Hardening & Full-Stack Verification (14 December 2026)
+
+| Metadata | Details |
+| :--- | :--- |
+| **Activity** | Repository Audit, Security Hardening, Integration Fixes, Expanded Test Coverage & Real Full-Stack Verification |
+| **Branch** | `kajal-backend` |
+| **Status** | Completed & Verified |
+
+### Completed Work
+1. **Security Hardening & Dependency Audit**:
+   - Applied `npm audit fix` across `server/` and `client/`, eliminating all production vulnerabilities (`0` production vulnerabilities in `server/` and `client/`).
+   - Added `server/src/middleware/security.js` providing OWASP HTTP security headers (`nosniff`, `DENY`, `Referrer-Policy`, `CSP`, `Permissions-Policy`, `X-Powered-By` disabled), bounded fixed-window rate limiting (`RATE_LIMIT_*`), and optional constant-time API key auth (`API_KEY` / `VITE_API_KEY`) for REST and Socket.IO handshakes.
+   - Enhanced `webhookNotifier.service.js` with SSRF blocking for cloud metadata (`169.254.169.254`, `metadata.google.internal`), private/loopback IP ranges, embedded URL credentials, and HTTP redirects (`redirect: 'error'`).
+   - Hardened CWE-209 error sanitization in `errorHandler.js` (5xx production messages) and `socketManager.js`, plus multi-origin `CLIENT_URL` CORS parsing and controller query/body type checks (`rule.controller.js`, `telemetry.controller.js`, `alert.controller.js`).
+2. **Frontend & Integration Improvements**:
+   - Fixed React 19 `StrictMode` double-increment of alert badge counts in `client/src/App.jsx` (`seenAlertIdsRef` outside `setAlerts` updater).
+   - Synced `RulesPage.jsx` with external `rule:status` (`created`, `updated`, `deleted`) events, eliminated loading-spinner flicker on live `AlertsPage.jsx` updates, added Pressure/Vibration range filters in `TelemetryPage.jsx`, and added pending-edit hints in `NodeConfigPanel.jsx`.
+3. **Expanded Automated Tests & Benchmarks**:
+   - Added `server/tests/security.test.js` (41 assertions) and `server/tests/e2eRecovery.test.js` (24 assertions covering real `server.js` child-process boot, concurrent rule execution, REST + Socket.IO ingestion, alert lifecycle, and actual process restart rule hydration). Total backend suite: **15 suites, 753 assertions passed, 0 failed**.
+   - Added `client/src/utils/formatters.test.js`, `client/src/services/api.test.js`, and `client/src/components/components.test.jsx`. Total frontend Vitest suite: **4 files, 22 tests passed, 0 failed**.
+   - Verified `server/scripts/loadTest.js` throughput: **50,425 writes/sec** (direct mode) and **11,244 writes/sec** (RxJS buffered mode) with `0.00%` error rate.
+4. **Live Full-Stack Browser + Backend + MongoDB Verification**:
+   - Executed complete 20-step workflow against live `server.js` (`localhost:5000`), Vite frontend (`localhost:3000`), and MongoDB (`localhost:27017`): visual rule creation (`Source -> Filter -> Action`), save/reload persistence, activation, REST & Socket.IO telemetry, live execution counters, alert persistence, alert acknowledge/resolve, backend restart hydration, deactivation, and deletion.

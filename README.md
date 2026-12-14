@@ -99,7 +99,7 @@ NexusFlow/
 │   │   │   ├── env.js                     # Environment variable loader
 │   │   │   └── initDb.js                  # Time-Series collection & index initialization
 │   │   ├── controllers/                   # health, telemetry, rule, alert controllers
-│   │   ├── middleware/                    # errorHandler, validateTelemetry, validateBulkTelemetry
+│   │   ├── middleware/                    # errorHandler, security, validateTelemetry, validateBulkTelemetry
 │   │   ├── models/                        # Telemetry, Rule, Alert, NotificationLog schemas
 │   │   ├── routes/                        # /health, /api/telemetry, /api/rules, /api/alerts
 │   │   ├── services/                      # telemetryStream, telemetryBatcher, liveRuleRegistry,
@@ -107,7 +107,7 @@ NexusFlow/
 │   │   │                                  # notificationLog, socketManager
 │   │   └── validators/
 │   │       └── telemetryValidator.js      # Pure telemetry & batch payload validators
-│   └── tests/                             # 13 automated backend test suites
+│   └── tests/                             # 15 automated backend test suites
 └── client/
     ├── index.html
     ├── package.json
@@ -117,14 +117,18 @@ NexusFlow/
         ├── App.jsx                        # Shell, Socket.IO integration, ErrorBoundary, lazy RulesPage
         ├── main.jsx
         ├── index.css
-        ├── config/env.js                  # VITE_API_BASE_URL & VITE_SOCKET_URL
+        ├── config/env.js                  # VITE_API_BASE_URL, VITE_SOCKET_URL & VITE_API_KEY
         ├── hooks/useSocket.js             # Socket.IO hook (telemetry, alerts, rules)
-        ├── services/api.js                # Fetch API wrapper with AbortController timeouts
+        ├── services/
+        │   ├── api.js                     # Fetch API wrapper with AbortController timeouts
+        │   └── api.test.js                # Vitest unit tests for API client
         ├── utils/
         │   ├── formatters.js              # Date and numeric formatting helpers
+        │   ├── formatters.test.js         # Vitest unit tests for formatters
         │   ├── ruleGraph.js               # Visual graph validator & React Flow <-> backend mapper
         │   └── ruleGraph.test.js          # Vitest unit tests for ruleGraph utilities
         ├── components/
+        │   ├── components.test.jsx        # Vitest component rendering tests
         │   ├── ErrorBoundary.jsx          # React error & lazy-chunk fallback boundary
         │   ├── Layout.jsx                 # Sidebar navigation, topbar & live status indicators
         │   ├── Pagination.jsx
@@ -185,14 +189,20 @@ On startup, `server/src/config/initDb.js` automatically:
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `PORT` | `5000` | HTTP and Socket.IO port |
-| `NODE_ENV` | `development` | `development` or `production` |
-| `CLIENT_URL` | `http://localhost:3000` | Allowed CORS origin for Express & Socket.IO |
+| `NODE_ENV` | `development` | `development`, `production`, or `test` |
+| `CLIENT_URL` | `http://localhost:3000` | Allowed CORS origin(s) for Express & Socket.IO (comma-separated supported) |
+| `API_KEY` | *(empty)* | Optional shared API key (`X-API-Key` / `Bearer` & Socket.IO auth); empty disables auth |
+| `RATE_LIMIT_ENABLED` | `true` (`false` in `test`) | Enables bounded in-memory API rate limiting |
+| `RATE_LIMIT_WINDOW_MS` | `60000` | Rate limiter window duration in ms |
+| `RATE_LIMIT_MAX_REQUESTS` | `300` | Max requests per IP per window for `/api/rules` & `/api/alerts` |
+| `RATE_LIMIT_TELEMETRY_MAX` | `1000` | Max requests per IP per window for `/api/telemetry` |
 | `MONGODB_URI` | `mongodb://localhost:27017/nexusflow` | MongoDB connection URI |
 | `JSON_BODY_LIMIT` | `10mb` | Express JSON payload size limit |
 | `TELEMETRY_BULK_MAX_ITEMS` | `5000` | Max records accepted per `/api/telemetry/bulk` call |
 | `TELEMETRY_BATCH_SIZE` | `500` | Batch size for RxJS `telemetryBatcher` and chunked inserts |
 | `TELEMETRY_BATCH_INTERVAL_MS` | `100` | Flush interval (ms) for buffered telemetry mode |
-| `ALERT_WEBHOOK_URLS` | *(empty)* | Comma-separated trusted `http(s)` webhook URLs |
+| `ALERT_WEBHOOK_URLS` | *(empty)* | Comma-separated trusted `http(s)` webhook URLs (private/metadata IPs blocked by default) |
+| `ALERT_WEBHOOK_ALLOW_PRIVATE` | `false` | Set `true` only to permit localhost/private-network webhooks in controlled environments |
 | `ALERT_WEBHOOK_TIMEOUT_MS` | `3000` | HTTP request timeout per webhook attempt |
 | `ALERT_NOTIFICATION_MAX_RETRIES` | `3` | Retry count with exponential backoff |
 | `ALERT_NOTIFICATION_BACKOFF_MS` | `250` | Base retry backoff delay (ms) |
@@ -204,6 +214,7 @@ On startup, `server/src/config/initDb.js` automatically:
 | :--- | :--- | :--- |
 | `VITE_API_BASE_URL` | `http://localhost:5000` | Backend REST base URL |
 | `VITE_SOCKET_URL` | `http://localhost:5000` | Backend Socket.IO server URL |
+| `VITE_API_KEY` | *(empty)* | Optional API key sent as `X-API-Key` and Socket.IO `auth.apiKey` when backend `API_KEY` is enabled |
 
 ---
 
@@ -262,17 +273,19 @@ The **Rules** page (`client/src/pages/RulesPage.jsx`) is lazy-loaded on demand v
 
 ## 11. Testing Instructions
 
-### Backend Tests (requires MongoDB running)
+### Backend Tests (15 suites, requires MongoDB running)
 ```powershell
 cd d:\NexusFlow\server
 npm.cmd test
 ```
 Additional targeted backend scripts:
 - `npm.cmd run test:rules` — Rule CRUD, startup hydration, and Socket.IO rule event tests.
+- `npm.cmd run test:security` — Security headers, rate limiting, API key auth, SSRF blocking, and input validation tests.
+- `npm.cmd run test:e2e` — Real `server.js` child-process E2E lifecycle and restart hydration test.
 - `npm.cmd run test:phase1` / `test:phase2` / `test:phase3` / `test:rest` / `test:hydration`
-- `npm.cmd run benchmark` — Runs `scripts/loadTest.js` bulk telemetry throughput benchmark.
+- `npm.cmd run benchmark` — Runs `scripts/loadTest.js` bulk telemetry throughput benchmark (direct and `--mode=buffered`).
 
-### Frontend Tests & Production Build
+### Frontend Tests & Production Build (4 test files, 22 tests)
 ```powershell
 cd d:\NexusFlow\client
 npm.cmd test
@@ -281,20 +294,27 @@ npm.cmd run build
 
 ---
 
-## 12. Screenshots
+## 12. Rule Execution & Alert Workflows
 
-No screenshot files are committed in the repository yet. To add screenshots for project submission, capture PNGs of the four views (`Overview`, `Telemetry`, `Rules`, `Alerts`) into `docs/screenshots/` and reference them here:
-- `docs/screenshots/overview.png` — Live KPIs, telemetry table, alert feed, and rule engine summary
-- `docs/screenshots/rules-builder.png` — React Flow visual rule editor (`Source → Filter → Action`)
-- `docs/screenshots/telemetry.png` — Historical and real-time telemetry explorer
-- `docs/screenshots/alerts.png` — Alert history, lifecycle actions, and notification delivery logs
+1. **Rule Execution Workflow**:
+   - Rules are authored in `RulesPage` (`Source`, `Math`, `Filter`, `Action`), validated client-side (`validateRuleGraph`) and server-side (`rule.model.js` `pre('validate')` + `graphCompiler.js` Kahn's algorithm), and stored in MongoDB with `active: false`.
+   - `PATCH /api/rules/:graphId/activate` (or startup `hydrateRules()`) compiles the DAG via `compileGraphToStream`, applies pre-graph `scope` filtering (`deviceId`, `deviceType`, `location`), and subscribes the pipeline to the read-only central RxJS stream (`telemetryStream.service.js`).
+   - Incoming REST (`POST /api/telemetry`, `POST /api/telemetry/bulk`) and Socket.IO (`telemetry:send`) readings are validated, persisted to MongoDB Time-Series, and published to the stream. Each evaluation emits `rule:executed` with updated `executionCount` and `alertCount`.
+2. **Alert Workflow**:
+   - When an `action` node triggers `alert: true`, `alert.service.js` computes a deterministic `dedupeKey` (`${graphId}:${telemetryId}`), persists the `Alert` (`status: 'open'`), broadcasts `alert:new` (deduplicated per alert ID), and dispatches trusted Webhook and `MockSmsProvider` notifications with exponential backoff retries and sanitized `NotificationLog` entries.
+   - Operators inspect, acknowledge (`PATCH /api/alerts/:id/acknowledge`), and resolve (`PATCH /api/alerts/:id/resolve`, preserving `acknowledgedAt`) alerts in `AlertsPage`.
 
 ---
 
-## 13. Future Enhancements
+## 13. Known Limitations & Future Enhancements
 
-- Authentication & role-based access control (JWT / API keys) and ingestion rate limiting (`helmet`, `express-rate-limit`).
-- Temporal/windowed RxJS operators (`bufferTime`, `windowTime`, rolling averages) in `nodeOperators.js`.
-- Real SMS provider adapter (e.g., Twilio) alongside `MockSmsProvider`.
-- Multi-origin `CLIENT_URL` CORS parsing, `ErrorBoundary` enhancements, and Docker Compose / CI deployment pipelines.
-- Automated Playwright E2E regression suite and in-UI telemetry simulator panel.
+- **Known Limitations**:
+  - Authentication uses an optional shared `API_KEY` (`X-API-Key` / `Bearer`) rather than multi-user accounts or role-based access control (RBAC / JWT); `API_KEY` is empty by default for local development.
+  - In-memory rate limiting (`server/src/middleware/security.js`) and Socket.IO broadcasts operate per-process (multi-instance horizontal scaling would require a shared Redis store and Socket.IO Redis adapter).
+  - `MockSmsProvider` records formatted/masked SMS entries in memory and `NotificationLog` rather than connecting to an external carrier gateway.
+  - `nodemon` (backend dev-only dependency) carries two moderate transitive `minimatch` advisories (`npm audit --omit=dev` has 0 production vulnerabilities on both `server` and `client`).
+- **Future Enhancements**:
+  - Multi-user JWT/RBAC authentication and Redis-backed distributed rate limiting / Socket.IO adapter.
+  - Temporal/windowed RxJS operators (`bufferTime`, `windowTime`, rolling averages) in `nodeOperators.js`.
+  - Production SMS provider adapter (e.g., Twilio) alongside `MockSmsProvider`.
+  - Automated Playwright E2E regression suite and Docker Compose deployment configuration.

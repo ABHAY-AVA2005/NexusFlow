@@ -115,6 +115,7 @@ server/
 │   │
 │   ├── middleware/
 │   │   ├── errorHandler.js            # 404 resource handler & centralized error handler
+│   │   ├── security.js                # Security headers, bounded rate limiter & optional API key auth
 │   │   └── validateTelemetry.js       # Single & bulk telemetry validation middleware
 │   │
 │   ├── models/
@@ -140,7 +141,7 @@ server/
 ├── scripts/
 │   └── loadTest.js                    # Bulk telemetry throughput & latency benchmark
 │
-└── tests/                             # 13 unit & integration test suites
+└── tests/                             # 15 unit, integration, security & process E2E test suites
 ```
 
 ---
@@ -190,13 +191,19 @@ All environment variables are loaded in `src/config/env.js`.
 |----------|------|---------------|-------------|
 | `PORT` | Number | `5000` | Port on which the HTTP and Socket.IO server listens |
 | `NODE_ENV` | String | `development` | Runtime environment (`development`, `production`, `test`) |
-| `CLIENT_URL` | String | `http://localhost:3000` | Allowed client origin for CORS headers |
+| `CLIENT_URL` | String | `http://localhost:3000` | Allowed client origin(s) for CORS headers (comma-separated supported) |
+| `API_KEY` | String | *(empty)* | Optional API key (`X-API-Key` / `Bearer` + Socket.IO auth); empty disables auth |
+| `RATE_LIMIT_ENABLED` | Boolean | `true` (`false` in `test`) | Enables bounded in-memory API rate limiting |
+| `RATE_LIMIT_WINDOW_MS` | Number | `60000` | Rate limiter window in milliseconds |
+| `RATE_LIMIT_MAX_REQUESTS` | Number | `300` | Max requests per IP per window for `/api/rules` & `/api/alerts` |
+| `RATE_LIMIT_TELEMETRY_MAX` | Number | `1000` | Max requests per IP per window for `/api/telemetry` |
 | `MONGODB_URI` | String | `mongodb://localhost:27017/nexusflow` | Connection string for MongoDB database |
 | `JSON_BODY_LIMIT` | String | `10mb` | Express JSON body limit |
 | `TELEMETRY_BULK_MAX_ITEMS` | Number | `5000` | Maximum items allowed in `/api/telemetry/bulk` |
 | `TELEMETRY_BATCH_SIZE` | Number | `500` | Chunk / RxJS buffer batch size |
 | `TELEMETRY_BATCH_INTERVAL_MS` | Number | `100` | RxJS batcher flush interval in milliseconds |
 | `ALERT_WEBHOOK_URLS` | String | *(empty)* | Comma-separated trusted HTTP/HTTPS webhook destinations |
+| `ALERT_WEBHOOK_ALLOW_PRIVATE` | Boolean | `false` | Permit private/localhost webhooks when explicitly set `true` |
 | `ALERT_WEBHOOK_TIMEOUT_MS` | Number | `3000` | Per-attempt webhook timeout in ms |
 | `ALERT_NOTIFICATION_MAX_RETRIES` | Number | `3` | Retry count with exponential backoff |
 | `ALERT_NOTIFICATION_BACKOFF_MS` | Number | `250` | Base retry backoff delay in ms |
@@ -562,7 +569,7 @@ Emitted when a rule is `created`, `updated`, `activated`, `deactivated`, or `del
 
 ## 12. Integration Testing Instructions
 
-The backend test suite runs 13 unit and integration test scripts sequentially (requiring MongoDB on `MONGODB_URI`):
+The backend test suite runs 15 unit, integration, security, and process-restart E2E test scripts sequentially (requiring MongoDB on `MONGODB_URI`):
 
 ### Run Command
 ```bash
@@ -570,7 +577,7 @@ The backend test suite runs 13 unit and integration test scripts sequentially (r
 npm test
 ```
 
-Targeted scripts: `npm run test:rules`, `npm run test:phase1`, `npm run test:phase2`, `npm run test:phase3`, `npm run test:rest`, `npm run test:hydration`, and `npm run benchmark`.
+Targeted scripts: `npm run test:rules`, `npm run test:security`, `npm run test:e2e`, `npm run test:phase1`, `npm run test:phase2`, `npm run test:phase3`, `npm run test:rest`, `npm run test:hydration`, and `npm run benchmark`.
 
 ### Historical Socket.IO Suite Summary (`tests/socket.test.js`)
 1. **Test 1 — Client connection**: Confirms client connects and receives a valid socket ID.
