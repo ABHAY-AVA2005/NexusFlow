@@ -4,14 +4,13 @@
  * tests, it exports the app without opening a network port; when run directly, it starts
  * MongoDB-backed Express and WebSocket services.
  */
-const app = require('./src/index');
 
 const express = require('express');
 const cors = require('cors');
 const http = require('http');
 const mongoose = require('mongoose');
 const config = require('./src/config/env');
-const connectDB = require('./src/config/db');
+const { connectDB } = require('./src/config/db');
 const initDb = require('./src/config/initDb');
 const healthRoutes = require('./src/routes/health.routes');
 const telemetryRoutes = require('./src/routes/telemetry.routes');

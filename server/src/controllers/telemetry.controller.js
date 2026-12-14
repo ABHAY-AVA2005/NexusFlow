@@ -297,17 +297,12 @@ const getTelemetryHistory = async (req, res, next) => {
     });
   } catch (error) {
     console.error('Error querying telemetry history:', error.message);
->>>>>>> origin/kajal-backend
     next(error);
   }
 };
 
 module.exports = {
   createTelemetry,
-<<<<<<< HEAD
-  createTelemetryBatch,
-=======
   createBulkTelemetry,
   getTelemetryHistory
->>>>>>> origin/kajal-backend
 };
