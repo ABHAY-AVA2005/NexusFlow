@@ -19,7 +19,8 @@
 
 const { Server } = require('socket.io');
 const config = require('../config/env');
-const { isAuthorizedSocket } = require('../middleware/security');
+const { authenticateSocket } = require('../middleware/security');
+const { isTelemetryPayloadAllowedForScope } = require('./auth.service');
 const { validateTelemetryData } = require('../validators/telemetryValidator');
 const Telemetry = require('../models/telemetry.model');
 const { publishTelemetry } = require('./telemetryStream.service');
@@ -29,6 +30,7 @@ const { publishTelemetry } = require('./telemetryStream.service');
 // ==========================================
 
 let _io = null;
+const DASHBOARD_ROOM = 'dashboard';
 const _emittedAlertIds = new Set();
 const MAX_TRACKED_ALERT_IDS = 1000;
 
@@ -86,7 +88,7 @@ const emitAlert = (alertDoc) => {
   };
 
   try {
-    _io.emit('alert:new', payload);
+    _io.to(DASHBOARD_ROOM).emit('alert:new', payload);
     return true;
   } catch (err) {
     console.error('[Socket.IO] Failed to emit alert:new:', err.message);
@@ -128,7 +130,7 @@ const emitRuleExecution = (executionSummary) => {
   };
 
   try {
-    _io.emit('rule:executed', payload);
+    _io.to(DASHBOARD_ROOM).emit('rule:executed', payload);
     return true;
   } catch (err) {
     console.error('[Socket.IO] Failed to emit rule:executed:', err.message);
@@ -165,7 +167,7 @@ const emitRuleStatus = (statusPayload) => {
   };
 
   try {
-    _io.emit('rule:status', payload);
+    _io.to(DASHBOARD_ROOM).emit('rule:status', payload);
     return true;
   } catch (err) {
     console.error('[Socket.IO] Failed to emit rule:status:', err.message);
@@ -204,12 +206,18 @@ const initializeSocket = (httpServer) => {
     }
   });
 
-  // Enforce optional API key authentication during Socket.IO handshake when configured
-  io.use((socket, next) => {
-    if (!isAuthorizedSocket(socket)) {
-      return next(new Error('Unauthorized: valid API key required.'));
+  // Enforce authentication during Socket.IO handshake (JWT cookie/token, device API key, or legacy API_KEY)
+  io.use(async (socket, next) => {
+    try {
+      const authResult = await authenticateSocket(socket);
+      if (!authResult.ok) {
+        return next(new Error(authResult.error || 'Unauthorized: authentication failed.'));
+      }
+      socket.data.auth = authResult.principal;
+      return next();
+    } catch (err) {
+      return next(new Error('Unauthorized: authentication error.'));
     }
-    return next();
   });
 
   _io = io;
@@ -227,6 +235,15 @@ const initializeSocket = (httpServer) => {
 
   // Register connection-level event handlers.
   io.on('connection', (socket) => {
+    const connAuth = socket.data?.auth;
+    const isDashboardClient = connAuth?.authenticated
+      ? ['admin', 'operator', 'viewer'].includes(connAuth.role)
+      : (!config.authRequired && (process.env.NODE_ENV || config.nodeEnv) !== 'production');
+
+    if (isDashboardClient) {
+      socket.join(DASHBOARD_ROOM);
+    }
+
     console.log(`[Socket.IO] Client connected: ${socket.id}`);
 
     // ----- telemetry:send -----
@@ -236,6 +253,21 @@ const initializeSocket = (httpServer) => {
       // If the client did not pass a callback we create a no-op
       // so downstream code can call it unconditionally.
       const ack = typeof callback === 'function' ? callback : () => {};
+
+      // --- Step 0: RBAC Check for Authenticated Sockets ---
+      const socketAuth = socket.data?.auth;
+      if (socketAuth && socketAuth.authenticated && !['admin', 'operator', 'device'].includes(socketAuth.role)) {
+        const forbiddenMsg = 'Forbidden: insufficient permissions to ingest telemetry.';
+        socket.emit('telemetry:error', {
+          status: 'error',
+          message: forbiddenMsg
+        });
+        ack({
+          status: 'error',
+          message: forbiddenMsg
+        });
+        return;
+      }
 
       // --- Step 1: Validate ---
       const result = validateTelemetryData(data);
@@ -255,6 +287,21 @@ const initializeSocket = (httpServer) => {
           errors: result.errors
         });
         return;
+      }
+
+      if (socketAuth && socketAuth.type === 'deviceKey') {
+        const scopeCheck = isTelemetryPayloadAllowedForScope(socketAuth.scope, result.sanitized);
+        if (!scopeCheck.allowed) {
+          socket.emit('telemetry:error', {
+            status: 'error',
+            message: scopeCheck.reason
+          });
+          ack({
+            status: 'error',
+            message: scopeCheck.reason
+          });
+          return;
+        }
       }
 
       // --- Step 2: Persist ---
@@ -284,10 +331,8 @@ const initializeSocket = (httpServer) => {
         };
 
         // --- Step 3: Broadcast ---
-        // io.emit sends to ALL connected clients (including the sender).
-        // This is intentional: the sender receives confirmation that its
-        // reading was persisted, and dashboard clients receive the update.
-        io.emit('telemetry:received', {
+        // Emit only to dashboard sockets (never to deviceKey telemetry ingestion sockets).
+        io.to(DASHBOARD_ROOM).emit('telemetry:received', {
           status: 'success',
           message: 'Telemetry reading recorded and broadcast.',
           data: responseData

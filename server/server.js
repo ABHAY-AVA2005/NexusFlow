@@ -14,11 +14,15 @@ const config = require('./src/config/env');
 const connectDB = require('./src/config/db');
 const initDb = require('./src/config/initDb');
 const healthRoutes = require('./src/routes/health.routes');
+const authRoutes = require('./src/routes/auth.routes');
+const userRoutes = require('./src/routes/user.routes');
+const deviceKeyRoutes = require('./src/routes/deviceKey.routes');
 const telemetryRoutes = require('./src/routes/telemetry.routes');
 const ruleRoutes = require('./src/routes/rule.routes');
 const alertRoutes = require('./src/routes/alert.routes');
 const { notFoundHandler, errorHandler } = require('./src/middleware/errorHandler');
-const { securityHeaders, createRateLimiter, createApiKeyAuth } = require('./src/middleware/security');
+const { securityHeaders, createRateLimiter, authenticateRequest } = require('./src/middleware/security');
+const { bootstrapAdminUser } = require('./src/services/auth.service');
 const { initializeSocket } = require('./src/services/socketManager');
 const { hydrateRules } = require('./src/services/ruleHydration.service');
 const liveRuleRegistry = require('./src/services/liveRuleRegistry.service');
@@ -61,10 +65,11 @@ const apiRateLimiter = createRateLimiter({
   skip: (req) => !config.rateLimitEnabled || req.path.startsWith('/telemetry')
 });
 
-const apiKeyAuth = createApiKeyAuth();
+const authenticateApi = authenticateRequest();
 
+app.use('/api/auth', authRoutes);
 app.use('/api/telemetry', telemetryRateLimiter);
-app.use('/api', apiRateLimiter, apiKeyAuth);
+app.use('/api', apiRateLimiter, authenticateApi);
 
 // ==========================================
 // Routes Configuration
@@ -92,6 +97,10 @@ app.use('/api/rules', ruleRoutes);
 // Alert History and Lifecycle API endpoint (/api/alerts)
 app.use('/api/alerts', alertRoutes);
 
+// Admin User & Device Key Management APIs
+app.use('/api/users', userRoutes);
+app.use('/api/device-keys', deviceKeyRoutes);
+
 // ==========================================
 // Error Handling Middleware
 // ==========================================
@@ -112,6 +121,9 @@ let isShuttingDown = false;
 
 const startServer = async () => {
   try {
+    // Enforce mandatory production security configuration before any I/O or DB connections
+    config.validateProductionEnv();
+
     // Monitor runtime MongoDB connection state transitions
     mongoose.connection.on('disconnected', () => {
       if (!isShuttingDown) {
@@ -130,6 +142,9 @@ const startServer = async () => {
 
     // Ensure required Time-Series collections and indexes exist
     await initDb();
+
+    // Bootstrap initial admin user from environment if configured
+    await bootstrapAdminUser();
 
     // Hydrate persisted active rules into memory before accepting incoming traffic
     await hydrateRules();
@@ -231,6 +246,9 @@ const gracefulShutdown = async (signal) => {
 
     telemetryRateLimiter.stop();
     apiRateLimiter.stop();
+    if (typeof authRoutes.stopRateLimiter === 'function') {
+      authRoutes.stopRateLimiter();
+    }
 
     clearTimeout(forceExitTimer);
     console.log('Graceful shutdown completed successfully.');

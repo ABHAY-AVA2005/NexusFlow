@@ -9,26 +9,27 @@ const {
   validateTelemetry,
   validateBulkTelemetry
 } = require('../middleware/validateTelemetry');
+const { requireRoles, enforceDeviceKeyScope } = require('../middleware/security');
 
 /**
  * @route   GET /api/telemetry
  * @desc    Query historical telemetry readings with filters and pagination
- * @access  Public
+ * @access  Admin, Operator, Viewer
  */
-router.get('/', getTelemetryHistory);
+router.get('/', requireRoles('admin', 'operator', 'viewer'), getTelemetryHistory);
 
 /**
  * @route   POST /api/telemetry
  * @desc    Ingest single IoT device telemetry reading into Time-Series collection
- * @access  Public
+ * @access  Admin, Operator, DeviceKey
  */
-router.post('/', validateTelemetry, createTelemetry);
+router.post('/', requireRoles('admin', 'operator', 'device'), validateTelemetry, enforceDeviceKeyScope, createTelemetry);
 
 /**
  * @route   POST /api/telemetry/bulk
  * @desc    Ingest bulk IoT device telemetry readings using batch insertion or RxJS buffering
- * @access  Public
+ * @access  Admin, Operator, DeviceKey
  */
-router.post('/bulk', validateBulkTelemetry, createBulkTelemetry);
+router.post('/bulk', requireRoles('admin', 'operator', 'device'), validateBulkTelemetry, enforceDeviceKeyScope, createBulkTelemetry);
 
 module.exports = router;

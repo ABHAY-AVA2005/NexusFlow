@@ -9,6 +9,13 @@
 
 const crypto = require('crypto');
 const config = require('../config/env');
+const User = require('../models/user.model');
+const {
+  verifyJwt,
+  parseCookies,
+  authenticateDeviceKey,
+  isTelemetryPayloadAllowedForScope
+} = require('../services/auth.service');
 
 /**
  * Constant-time secret comparison using SHA-256 digests so comparison time
@@ -201,10 +208,332 @@ const isAuthorizedSocket = (socket, expectedKey = config.apiKey) => {
   return safeCompareSecret(provided, expectedKey);
 };
 
+const extractBearerJwt = (headers = {}) => {
+  const auth = headers.authorization;
+  if (typeof auth === 'string') {
+    const match = auth.match(/^Bearer\s+(.+)$/i);
+    if (match && match[1]) {
+      const token = match[1].trim();
+      // Device keys use the nf_dev_ prefix; JWTs contain two dots
+      if (!token.startsWith('nf_dev_') && token.split('.').length === 3) {
+        return token;
+      }
+    }
+  }
+  return '';
+};
+
+const extractExplicitApiKey = (headers = {}) => {
+  const direct = headers['x-api-key'];
+  if (typeof direct === 'string' && direct.trim()) {
+    return direct.trim();
+  }
+  const auth = headers.authorization;
+  if (typeof auth === 'string') {
+    const match = auth.match(/^Bearer\s+(.+)$/i);
+    if (match && match[1]) {
+      const token = match[1].trim();
+      if (token.startsWith('nf_dev_') || token.split('.').length !== 3) {
+        return token;
+      }
+    }
+  }
+  return '';
+};
+
+const resolvePrincipalFromCredentials = async ({ jwtToken, cookieToken, apiKey, jwtSecret, expectedLegacyApiKey }) => {
+  // Explicit credentials (Authorization: Bearer <jwt>, X-API-Key, or Bearer <apiKey>)
+  // always take precedence over passive browser cookies.
+  if (jwtToken) {
+    const claims = verifyJwt(jwtToken, { secret: jwtSecret });
+    if (!claims || !claims.sub) {
+      return { error: 'Unauthorized: invalid or expired authentication token.' };
+    }
+
+    const user = await User.findById(claims.sub).lean();
+    if (!user || !user.active) {
+      return { error: 'Unauthorized: user account is inactive or no longer exists.' };
+    }
+
+    return {
+      principal: {
+        authenticated: true,
+        type: 'user',
+        userId: String(user._id),
+        username: user.username,
+        email: user.email,
+        role: user.role,
+        user: {
+          id: String(user._id),
+          username: user.username,
+          email: user.email,
+          role: user.role,
+          active: user.active
+        }
+      }
+    };
+  }
+
+  if (apiKey) {
+    if (expectedLegacyApiKey && safeCompareSecret(apiKey, expectedLegacyApiKey)) {
+      return {
+        principal: {
+          authenticated: true,
+          type: 'legacyApiKey',
+          role: 'admin',
+          name: 'Legacy Shared API Key'
+        }
+      };
+    }
+
+    if (apiKey.startsWith('nf_dev_')) {
+      const devicePrincipal = await authenticateDeviceKey(apiKey);
+      if (!devicePrincipal) {
+        return { error: 'Unauthorized: invalid, revoked, or expired device API key.' };
+      }
+      return { principal: devicePrincipal };
+    }
+
+    return { error: 'Unauthorized: invalid API key.' };
+  }
+
+  if (cookieToken) {
+    const claims = verifyJwt(cookieToken, { secret: jwtSecret });
+    if (!claims || !claims.sub) {
+      return { error: 'Unauthorized: invalid or expired authentication token.' };
+    }
+
+    const user = await User.findById(claims.sub).lean();
+    if (!user || !user.active) {
+      return { error: 'Unauthorized: user account is inactive or no longer exists.' };
+    }
+
+    return {
+      principal: {
+        authenticated: true,
+        type: 'user',
+        userId: String(user._id),
+        username: user.username,
+        email: user.email,
+        role: user.role,
+        user: {
+          id: String(user._id),
+          username: user.username,
+          email: user.email,
+          role: user.role,
+          active: user.active
+        }
+      }
+    };
+  }
+
+  return { principal: null };
+};
+
+/**
+ * Authenticates incoming HTTP requests using:
+ *  1. HttpOnly JWT cookie or Authorization: Bearer <jwt>
+ *  2. Device-scoped API key (X-API-Key or Bearer nf_dev_...)
+ *  3. Legacy shared API_KEY (when configured)
+ *
+ * Rejects invalid credentials with 401 unconditionally.
+ * Allows unauthenticated access only when auth is not required (dev/test open mode)
+ * unless `options.required === true`.
+ */
+const isEffectiveAuthRequired = () => {
+  return (process.env.NODE_ENV || config.nodeEnv) === 'production' || Boolean(config.authRequired);
+};
+
+const authenticateRequest = (options = {}) => {
+  const isRequiredFn = typeof options.isRequired === 'function'
+    ? options.isRequired
+    : () => (options.required !== undefined ? Boolean(options.required) : isEffectiveAuthRequired());
+
+  const getJwtSecretFn = typeof options.getJwtSecret === 'function' ? options.getJwtSecret : undefined;
+  const getLegacyKeyFn = typeof options.getApiKey === 'function'
+    ? options.getApiKey
+    : () => config.apiKey;
+
+  return async (req, res, next) => {
+    if (req.method === 'OPTIONS') {
+      return next();
+    }
+
+    try {
+      const cookies = parseCookies(req.headers.cookie || '');
+      const cookieToken = cookies[config.authCookieName] || '';
+      const jwtToken = extractBearerJwt(req.headers);
+      const apiKey = extractExplicitApiKey(req.headers);
+
+      const { principal, error } = await resolvePrincipalFromCredentials({
+        jwtToken,
+        cookieToken,
+        apiKey,
+        jwtSecret: getJwtSecretFn ? getJwtSecretFn() : undefined,
+        expectedLegacyApiKey: getLegacyKeyFn()
+      });
+
+      if (error) {
+        if (options.allowInvalidAsAnonymous) {
+          req.auth = { authenticated: false, type: 'anonymous', role: 'anonymous' };
+          return next();
+        }
+        return res.status(401).json({
+          status: 'error',
+          message: error
+        });
+      }
+
+      if (principal) {
+        req.auth = principal;
+        return next();
+      }
+
+      if (isRequiredFn(req)) {
+        return res.status(401).json({
+          status: 'error',
+          message: 'Unauthorized: authentication required.'
+        });
+      }
+
+      req.auth = {
+        authenticated: false,
+        type: 'anonymous',
+        role: 'anonymous'
+      };
+      return next();
+    } catch (err) {
+      return next(err);
+    }
+  };
+};
+
+/**
+ * Enforces RBAC role membership on authenticated requests.
+ * When auth is disabled (anonymous in open dev/test mode), allows pass-through
+ * unless `req.auth.authenticated` is true or `config.authRequired` is true.
+ */
+const requireRoles = (...allowedRoles) => {
+  return (req, res, next) => {
+    if (!req.auth || !req.auth.authenticated) {
+      if (isEffectiveAuthRequired()) {
+        return res.status(401).json({
+          status: 'error',
+          message: 'Unauthorized: authentication required.'
+        });
+      }
+      return next();
+    }
+
+    if (!allowedRoles.includes(req.auth.role)) {
+      return res.status(403).json({
+        status: 'error',
+        message: 'Forbidden: insufficient permissions for this operation.'
+      });
+    }
+
+    return next();
+  };
+};
+
+/**
+ * Enforces device-key scope boundaries on single and bulk telemetry payloads.
+ */
+const enforceDeviceKeyScope = (req, res, next) => {
+  if (!req.auth || req.auth.type !== 'deviceKey') {
+    return next();
+  }
+
+  if (req.sanitizedTelemetry) {
+    const check = isTelemetryPayloadAllowedForScope(req.auth.scope, req.sanitizedTelemetry);
+    if (!check.allowed) {
+      return res.status(403).json({
+        status: 'error',
+        message: check.reason
+      });
+    }
+  }
+
+  if (Array.isArray(req.sanitizedTelemetryBatch)) {
+    for (let i = 0; i < req.sanitizedTelemetryBatch.length; i += 1) {
+      const check = isTelemetryPayloadAllowedForScope(req.auth.scope, req.sanitizedTelemetryBatch[i]);
+      if (!check.allowed) {
+        return res.status(403).json({
+          status: 'error',
+          message: `Record at index ${i}: ${check.reason}`
+        });
+      }
+    }
+  }
+
+  return next();
+};
+
+/**
+ * Authenticates Socket.IO handshakes via JWT (cookie/auth.token/Bearer) or API key (auth.apiKey/X-API-Key).
+ */
+const authenticateSocket = async (socket, options = {}) => {
+  const headers = socket?.handshake?.headers || {};
+  const cookies = parseCookies(headers.cookie || '');
+  const cookieToken = cookies[config.authCookieName] || '';
+
+  const authToken = typeof socket?.handshake?.auth?.token === 'string'
+    ? socket.handshake.auth.token.trim()
+    : '';
+  const bearerJwt = extractBearerJwt(headers);
+  const jwtToken = authToken || bearerJwt;
+
+  const authKey = typeof socket?.handshake?.auth?.apiKey === 'string'
+    ? socket.handshake.auth.apiKey.trim()
+    : '';
+  const headerKey = extractExplicitApiKey(headers);
+  const apiKey = authKey || headerKey;
+
+  const expectedLegacyApiKey = options.expectedLegacyApiKey !== undefined
+    ? options.expectedLegacyApiKey
+    : config.apiKey;
+  const authRequired = options.authRequired !== undefined
+    ? Boolean(options.authRequired)
+    : isEffectiveAuthRequired();
+
+  const { principal, error } = await resolvePrincipalFromCredentials({
+    jwtToken,
+    cookieToken,
+    apiKey,
+    jwtSecret: options.jwtSecret,
+    expectedLegacyApiKey
+  });
+
+  if (error) {
+    return { ok: false, error };
+  }
+
+  if (principal) {
+    return { ok: true, principal };
+  }
+
+  if (authRequired) {
+    return { ok: false, error: 'Unauthorized: authentication required.' };
+  }
+
+  return {
+    ok: true,
+    principal: {
+      authenticated: false,
+      type: 'anonymous',
+      role: 'anonymous'
+    }
+  };
+};
+
 module.exports = {
   securityHeaders,
   createRateLimiter,
   createApiKeyAuth,
   isAuthorizedSocket,
-  safeCompareSecret
+  safeCompareSecret,
+  authenticateRequest,
+  requireRoles,
+  enforceDeviceKeyScope,
+  authenticateSocket
 };
