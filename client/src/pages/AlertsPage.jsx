@@ -9,6 +9,7 @@ import {
 import { Pagination } from '../components/Pagination';
 import { StatusBadge } from '../components/StatusBadge';
 import { EmptyState, ErrorBanner, LoadingState } from '../components/StateNotice';
+import { useAuth } from '../context/AuthContext';
 import { formatDateTime, formatMetric } from '../utils/formatters';
 
 const INITIAL_FILTERS = {
@@ -20,14 +21,24 @@ const INITIAL_FILTERS = {
   limit: '20'
 };
 
-export function AlertsPage({ liveAlertEvent, refreshSignal, onAlertsMutated }) {
+export function AlertsPage({
+  liveAlertEvent,
+  refreshSignal,
+  onAlertsMutated,
+  permissions: propPermissions,
+  initialAlerts = null
+}) {
+  const { permissions: ctxPermissions } = useAuth();
+  const permissions = propPermissions || ctxPermissions;
+  const canManageAlerts = Boolean(permissions?.canManageAlerts);
+
   const [draftFilters, setDraftFilters] = useState(INITIAL_FILTERS);
   const [appliedFilters, setAppliedFilters] = useState(INITIAL_FILTERS);
   const [page, setPage] = useState(1);
 
-  const [alerts, setAlerts] = useState([]);
+  const [alerts, setAlerts] = useState(() => (Array.isArray(initialAlerts) ? initialAlerts : []));
   const [pagination, setPagination] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !Array.isArray(initialAlerts));
   const [error, setError] = useState('');
   const [actionError, setActionError] = useState('');
   const [pendingActionId, setPendingActionId] = useState(null);
@@ -300,7 +311,7 @@ export function AlertsPage({ liveAlertEvent, refreshSignal, onAlertsMutated }) {
                               <Eye size={13} />
                               Details
                             </button>
-                            {alert.status === 'open' && (
+                            {canManageAlerts && alert.status === 'open' && (
                               <button
                                 type="button"
                                 className="btn btn-warning btn-xs"
@@ -311,7 +322,7 @@ export function AlertsPage({ liveAlertEvent, refreshSignal, onAlertsMutated }) {
                                 {busy ? '...' : 'Acknowledge'}
                               </button>
                             )}
-                            {alert.status !== 'resolved' && (
+                            {canManageAlerts && alert.status !== 'resolved' && (
                               <button
                                 type="button"
                                 className="btn btn-success btn-xs"
@@ -439,7 +450,7 @@ export function AlertsPage({ liveAlertEvent, refreshSignal, onAlertsMutated }) {
                 </div>
 
                 <div className="modal-footer">
-                  {selectedAlert.status === 'open' && (
+                  {canManageAlerts && selectedAlert.status === 'open' && (
                     <button
                       type="button"
                       className="btn btn-warning btn-sm"
@@ -450,7 +461,7 @@ export function AlertsPage({ liveAlertEvent, refreshSignal, onAlertsMutated }) {
                       Acknowledge Alert
                     </button>
                   )}
-                  {selectedAlert.status !== 'resolved' && (
+                  {canManageAlerts && selectedAlert.status !== 'resolved' && (
                     <button
                       type="button"
                       className="btn btn-success btn-sm"

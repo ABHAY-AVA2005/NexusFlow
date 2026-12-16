@@ -10,9 +10,17 @@ import { Layout } from './Layout';
 import { NodePalette } from './rules/NodePalette';
 import { NodeConfigPanel } from './rules/NodeConfigPanel';
 import { DashboardPage } from '../pages/DashboardPage';
+import { LoginPage } from '../pages/LoginPage';
+import { UsersPage } from '../pages/UsersPage';
+import { DeviceKeysPage } from '../pages/DeviceKeysPage';
+import { AlertsPage } from '../pages/AlertsPage';
+import { RulesPage } from '../pages/RulesPage';
+import { AppShell } from '../App';
+import { AuthProvider } from '../context/AuthContext';
+import { getPermissionsForRole } from '../utils/permissions';
 
-describe('NexusFlow React components rendering', () => {
-  it('renders StatCard and StatusBadge with expected tones and labels', () => {
+describe('NexusFlow React components, Auth & RBAC rendering', () => {
+  it('renders StatCard and StatusBadge with expected tones and role badges', () => {
     const statHtml = renderToStaticMarkup(
       <StatCard title="Active Rules" value={3} subtitle="5 total" tone="success" />
     );
@@ -23,6 +31,11 @@ describe('NexusFlow React components rendering', () => {
     const badgeHtml = renderToStaticMarkup(<StatusBadge value="critical" />);
     expect(badgeHtml).toContain('badge-critical');
     expect(badgeHtml).toContain('critical');
+
+    expect(renderToStaticMarkup(<StatusBadge value="admin" />)).toContain('badge-critical');
+    expect(renderToStaticMarkup(<StatusBadge value="operator" />)).toContain('badge-info');
+    expect(renderToStaticMarkup(<StatusBadge value="viewer" />)).toContain('badge-neutral');
+    expect(renderToStaticMarkup(<StatusBadge value="revoked" />)).toContain('badge-critical');
   });
 
   it('renders LoadingState, EmptyState, ErrorBanner, and Pagination cleanly', () => {
@@ -47,8 +60,9 @@ describe('NexusFlow React components rendering', () => {
     expect(pageHtml).toContain('35');
   });
 
-  it('renders Layout navigation, status pills, and open alert badge', () => {
-    const html = renderToStaticMarkup(
+  it('renders Layout navigation with RBAC filtering and authenticated user controls', () => {
+    const adminPerms = getPermissionsForRole('admin', { authenticated: true, authRequired: true });
+    const adminHtml = renderToStaticMarkup(
       <Layout
         activePage="rules"
         onNavigate={() => {}}
@@ -56,16 +70,47 @@ describe('NexusFlow React components rendering', () => {
         socketStatus="connected"
         openAlertCount={4}
         onRefresh={() => {}}
+        authenticated
+        user={{ id: 'u1', username: 'alice', email: 'alice@nexusflow.local', role: 'admin' }}
+        permissions={adminPerms}
+        onLogout={() => {}}
       >
         <div>Workspace Body</div>
       </Layout>
     );
 
-    expect(html).toContain('NexusFlow');
-    expect(html).toContain('API: OK');
-    expect(html).toContain('WS: connected');
-    expect(html).toContain('Workspace Body');
-    expect(html).toContain('4');
+    expect(adminHtml).toContain('NexusFlow');
+    expect(adminHtml).toContain('API: OK');
+    expect(adminHtml).toContain('WS: connected');
+    expect(adminHtml).toContain('Workspace Body');
+    expect(adminHtml).toContain('4');
+    expect(adminHtml).toContain('Users');
+    expect(adminHtml).toContain('Device Keys');
+    expect(adminHtml).toContain('alice');
+    expect(adminHtml).toContain('Logout');
+
+    const viewerPerms = getPermissionsForRole('viewer', { authenticated: true, authRequired: true });
+    const viewerHtml = renderToStaticMarkup(
+      <Layout
+        activePage="dashboard"
+        onNavigate={() => {}}
+        health={{ reachable: true, httpStatus: 200, database: { status: 'connected' } }}
+        socketStatus="connected"
+        openAlertCount={0}
+        onRefresh={() => {}}
+        authenticated
+        user={{ id: 'u2', username: 'bob', email: 'bob@nexusflow.local', role: 'viewer' }}
+        permissions={viewerPerms}
+        onLogout={() => {}}
+      >
+        <div>Viewer Body</div>
+      </Layout>
+    );
+
+    expect(viewerHtml).toContain('Overview');
+    expect(viewerHtml).toContain('bob');
+    expect(viewerHtml).not.toContain('>Users<');
+    expect(viewerHtml).not.toContain('>Device Keys<');
   });
 
   it('renders ErrorBoundary children normally when no error occurred', () => {
@@ -158,5 +203,156 @@ describe('NexusFlow React components rendering', () => {
     expect(html).toContain('Overheat Rule');
     expect(html).toContain('Temp too high');
     expect(html).toContain('94.20');
+  });
+
+  it('renders LoginPage, UsersPage, and DeviceKeysPage interfaces cleanly', () => {
+    const loginHtml = renderToStaticMarkup(
+      <LoginPage
+        onLogin={async () => {}}
+        notice="Session expired. Please sign in to continue."
+      />
+    );
+    expect(loginHtml).toContain('Sign In');
+    expect(loginHtml).toContain('Email or Username');
+    expect(loginHtml).toContain('Session expired');
+
+    const usersHtml = renderToStaticMarkup(
+      <UsersPage
+        currentUser={{ id: 'u1', username: 'admin', role: 'admin' }}
+        initialUsers={[
+          { _id: 'u1', username: 'admin', email: 'admin@nexusflow.local', role: 'admin', active: true },
+          { _id: 'u2', username: 'op1', email: 'op1@nexusflow.local', role: 'operator', active: true }
+        ]}
+      />
+    );
+    expect(usersHtml).toContain('Create User Account');
+    expect(usersHtml).toContain('User Accounts');
+    expect(usersHtml).toContain('Admin Only');
+    expect(usersHtml).toContain('Protected');
+    expect(usersHtml).toContain('Disable');
+
+    const keysHtml = renderToStaticMarkup(
+      <DeviceKeysPage
+        initialSecret={{ name: 'edge-01', apiKey: 'nf_dev_example_once_only' }}
+        initialKeys={[
+          {
+            keyId: 'dk_abc123',
+            name: 'edge-01',
+            keyPrefix: 'nf_dev_example_',
+            scope: { deviceId: 'furnace-01', deviceType: 'furnace', location: 'zone-a' },
+            active: true
+          }
+        ]}
+      />
+    );
+    expect(keysHtml).toContain('Provision Device-Scoped API Key');
+    expect(keysHtml).toContain('Device API Keys');
+    expect(keysHtml).toContain('Generate Key');
+    expect(keysHtml).toContain('One-Time Device API Key (edge-01)');
+    expect(keysHtml).toContain('nf_dev_example_once_only');
+    expect(keysHtml).toContain('furnace-01 / furnace / zone-a');
+    expect(keysHtml).toContain('Revoke');
+  });
+
+  it('protects routes in AppShell based on authentication state and RBAC roles', () => {
+    // 1. Unauthenticated + authRequired=true -> renders LoginPage
+    const unauthHtml = renderToStaticMarkup(
+      <AuthProvider initialState={{ authenticated: false, authRequired: true, user: null }}>
+        <AppShell />
+      </AuthProvider>
+    );
+    expect(unauthHtml).toContain('Sign In');
+    expect(unauthHtml).not.toContain('Configured Visual Rules');
+
+    // 2. Device role -> blocked from dashboard routes (403)
+    const deviceHtml = renderToStaticMarkup(
+      <AuthProvider
+        initialState={{
+          authenticated: true,
+          authRequired: true,
+          user: { id: 'd1', username: 'edge-01', role: 'device' }
+        }}
+      >
+        <AppShell />
+      </AuthProvider>
+    );
+    expect(deviceHtml).toContain('Dashboard Access Denied (403)');
+    expect(deviceHtml).toContain('Sign Out');
+
+    // 3. Operator accessing admin-only Users route -> 403 Access Forbidden
+    const operatorUsersHtml = renderToStaticMarkup(
+      <AuthProvider
+        initialState={{
+          authenticated: true,
+          authRequired: true,
+          user: { id: 'u2', username: 'op', email: 'op@nexusflow.local', role: 'operator' }
+        }}
+      >
+        <AppShell initialPage="users" />
+      </AuthProvider>
+    );
+    expect(operatorUsersHtml).toContain('Access Forbidden (403)');
+    expect(operatorUsersHtml).not.toContain('Create User Account');
+
+    // 4. Admin accessing Device Keys route -> renders DeviceKeysPage
+    const adminKeysHtml = renderToStaticMarkup(
+      <AuthProvider
+        initialState={{
+          authenticated: true,
+          authRequired: true,
+          user: { id: 'u1', username: 'admin', email: 'admin@nexusflow.local', role: 'admin' }
+        }}
+      >
+        <AppShell initialPage="device-keys" />
+      </AuthProvider>
+    );
+    expect(adminKeysHtml).toContain('Provision Device-Scoped API Key');
+  });
+
+  it('enforces role-based UI controls on RulesPage and AlertsPage', () => {
+    const viewerPerms = getPermissionsForRole('viewer', { authenticated: true, authRequired: true });
+    const operatorPerms = getPermissionsForRole('operator', { authenticated: true, authRequired: true });
+
+    const viewerRulesHtml = renderToStaticMarkup(
+      <RulesPage permissions={viewerPerms} />
+    );
+    expect(viewerRulesHtml).toContain('Read-only access (Viewer role)');
+    expect(viewerRulesHtml).not.toContain('Create Rule');
+
+    const opRulesHtml = renderToStaticMarkup(
+      <RulesPage permissions={operatorPerms} />
+    );
+    expect(opRulesHtml).toContain('Create Rule');
+    expect(opRulesHtml).not.toContain('Read-only access (Viewer role)');
+
+    const sampleAlerts = [
+      {
+        _id: 'a-open-1',
+        graphId: 'overheat-1',
+        ruleName: 'Overheat Rule',
+        deviceId: 'furnace-01',
+        location: 'bay-a',
+        severity: 'critical',
+        status: 'open',
+        message: 'Temp exceeded',
+        triggeredValue: 95.5,
+        threshold: 85,
+        createdAt: '2026-12-10T10:00:00.000Z'
+      }
+    ];
+
+    const viewerAlertsHtml = renderToStaticMarkup(
+      <AlertsPage permissions={viewerPerms} initialAlerts={sampleAlerts} />
+    );
+    expect(viewerAlertsHtml).toContain('Alert History');
+    expect(viewerAlertsHtml).toContain('Details');
+    expect(viewerAlertsHtml).not.toContain('Acknowledge</button>');
+    expect(viewerAlertsHtml).not.toContain('Resolve</button>');
+
+    const operatorAlertsHtml = renderToStaticMarkup(
+      <AlertsPage permissions={operatorPerms} initialAlerts={sampleAlerts} />
+    );
+    expect(operatorAlertsHtml).toContain('Acknowledge</button>');
+    expect(operatorAlertsHtml).toContain('Resolve</button>');
   });
 });

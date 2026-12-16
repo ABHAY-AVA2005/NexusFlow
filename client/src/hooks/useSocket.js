@@ -2,17 +2,188 @@ import { useEffect, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 import { config } from '../config/env';
 
+export const DEFAULT_SOCKET_RECONNECTION_ATTEMPTS = 10;
+export const MAX_TRANSIENT_UNAUTHORIZED_RETRIES = 1;
+
 /**
- * Manages a single Socket.IO connection to the NexusFlow backend,
- * listening to `alert:new`, `telemetry:received`, `rule:executed`, and `rule:status`.
+ * Creates a managed Socket.IO lifecycle that stops unbounded reconnects on Unauthorized
+ * handshakes, verifies session state once without looping, and permits at most one bounded
+ * recovery connect if the HTTP session is still valid.
  */
-export function useSocket({
+export function createSocketConnectionManager({
+  ioFn = io,
+  socketUrl = config.socketUrl,
+  reconnectionAttempts = DEFAULT_SOCKET_RECONNECTION_ATTEMPTS,
+  maxUnauthorizedRetries = MAX_TRANSIENT_UNAUTHORIZED_RETRIES,
+  onStatusChange,
+  onSocketIdChange,
+  onLastErrorChange,
   onAlertNew,
   onTelemetryReceived,
   onRuleExecuted,
-  onRuleStatus
+  onRuleStatus,
+  onUnauthorized
 } = {}) {
-  const [status, setStatus] = useState('connecting'); // connecting | connected | disconnected | error
+  let disposed = false;
+  let unauthorizedRetries = 0;
+  let unauthorizedCheckInFlight = false;
+  let unauthorizedLockout = false;
+
+  const socket = ioFn(socketUrl, {
+    transports: ['websocket', 'polling'],
+    withCredentials: true,
+    reconnection: true,
+    reconnectionAttempts,
+    reconnectionDelay: 1500,
+    reconnectionDelayMax: 10000
+  });
+
+  const handleConnect = () => {
+    if (disposed) return;
+    unauthorizedRetries = 0;
+    unauthorizedCheckInFlight = false;
+    unauthorizedLockout = false;
+    onStatusChange?.('connected');
+    onSocketIdChange?.(socket.id || null);
+    onLastErrorChange?.(null);
+  };
+
+  const handleDisconnect = () => {
+    if (disposed) return;
+    onStatusChange?.('disconnected');
+    onSocketIdChange?.(null);
+  };
+
+  const handleReconnectFailed = () => {
+    if (disposed) return;
+    onStatusChange?.('error');
+    onSocketIdChange?.(null);
+  };
+
+  const handleConnectError = (err) => {
+    if (disposed) return;
+    const msg = err?.message || 'Socket.IO connection error';
+
+    if (/Unauthorized/i.test(msg)) {
+      // Stop Socket.IO's auto-reconnect timer immediately to prevent auth/reconnect storms.
+      socket.disconnect();
+      onStatusChange?.('error');
+      onSocketIdChange?.(null);
+      onLastErrorChange?.(msg);
+
+      if (unauthorizedCheckInFlight || unauthorizedLockout) {
+        return;
+      }
+
+      if (typeof onUnauthorized !== 'function') {
+        unauthorizedLockout = true;
+        return;
+      }
+
+      unauthorizedCheckInFlight = true;
+      Promise.resolve()
+        .then(() => onUnauthorized(msg))
+        .then((sessionResult) => {
+          unauthorizedCheckInFlight = false;
+          if (disposed) return;
+          const sessionStillValid = Boolean(
+            sessionResult &&
+              sessionResult.authenticated === true &&
+              (!sessionResult.user?.role || sessionResult.user.role !== 'device')
+          );
+
+          if (sessionStillValid && unauthorizedRetries < maxUnauthorizedRetries) {
+            unauthorizedRetries += 1;
+            onStatusChange?.('connecting');
+            socket.connect();
+          } else {
+            unauthorizedLockout = true;
+          }
+        })
+        .catch(() => {
+          unauthorizedCheckInFlight = false;
+          if (!disposed) {
+            unauthorizedLockout = true;
+          }
+        });
+      return;
+    }
+
+    onStatusChange?.('error');
+    onSocketIdChange?.(null);
+    onLastErrorChange?.(msg);
+  };
+
+  const handleAlertNew = (payload) => {
+    const alertData = payload && payload.data ? payload.data : payload;
+    if (alertData) {
+      onAlertNew?.(alertData);
+    }
+  };
+
+  const handleTelemetryReceived = (payload) => {
+    const telemetryData = payload && payload.data ? payload.data : payload;
+    if (telemetryData) {
+      onTelemetryReceived?.(telemetryData);
+    }
+  };
+
+  const handleRuleExecuted = (payload) => {
+    const execData = payload && payload.data ? payload.data : payload;
+    if (execData) {
+      onRuleExecuted?.(execData);
+    }
+  };
+
+  const handleRuleStatus = (payload) => {
+    const statusData = payload && payload.data ? payload.data : payload;
+    if (statusData) {
+      onRuleStatus?.(statusData);
+    }
+  };
+
+  socket.on('connect', handleConnect);
+  socket.on('disconnect', handleDisconnect);
+  socket.on('connect_error', handleConnectError);
+  socket.on('alert:new', handleAlertNew);
+  socket.on('telemetry:received', handleTelemetryReceived);
+  socket.on('rule:executed', handleRuleExecuted);
+  socket.on('rule:status', handleRuleStatus);
+  socket.io?.on?.('reconnect_failed', handleReconnectFailed);
+
+  const cleanup = () => {
+    disposed = true;
+    socket.off('connect', handleConnect);
+    socket.off('disconnect', handleDisconnect);
+    socket.off('connect_error', handleConnectError);
+    socket.off('alert:new', handleAlertNew);
+    socket.off('telemetry:received', handleTelemetryReceived);
+    socket.off('rule:executed', handleRuleExecuted);
+    socket.off('rule:status', handleRuleStatus);
+    socket.io?.off?.('reconnect_failed', handleReconnectFailed);
+    socket.disconnect();
+  };
+
+  return {
+    socket,
+    cleanup
+  };
+}
+
+/**
+ * Manages a single Socket.IO connection to the NexusFlow backend using cookie credentials,
+ * listening to `alert:new`, `telemetry:received`, `rule:executed`, and `rule:status`.
+ * Only connects when `enabled` is true (user is authorized for dashboard access or open dev mode).
+ */
+export function useSocket({
+  enabled = true,
+  onAlertNew,
+  onTelemetryReceived,
+  onRuleExecuted,
+  onRuleStatus,
+  onUnauthorized
+} = {}) {
+  const [status, setStatus] = useState(enabled ? 'connecting' : 'disconnected');
   const [socketId, setSocketId] = useState(null);
   const [lastError, setLastError] = useState(null);
 
@@ -20,6 +191,7 @@ export function useSocket({
   const onTelemetryRef = useRef(onTelemetryReceived);
   const onRuleExecutedRef = useRef(onRuleExecuted);
   const onRuleStatusRef = useRef(onRuleStatus);
+  const onUnauthorizedRef = useRef(onUnauthorized);
 
   useEffect(() => {
     onAlertRef.current = onAlertNew;
@@ -38,79 +210,35 @@ export function useSocket({
   }, [onRuleStatus]);
 
   useEffect(() => {
-    const socket = io(config.socketUrl, {
-      transports: ['websocket', 'polling'],
-      withCredentials: true,
-      ...(config.apiKey ? { auth: { apiKey: config.apiKey } } : {}),
-      reconnection: true,
-      reconnectionAttempts: Infinity,
-      reconnectionDelay: 1500
-    });
+    onUnauthorizedRef.current = onUnauthorized;
+  }, [onUnauthorized]);
 
-    const handleConnect = () => {
-      setStatus('connected');
-      setSocketId(socket.id || null);
-      setLastError(null);
-    };
-
-    const handleDisconnect = () => {
+  useEffect(() => {
+    if (!enabled) {
       setStatus('disconnected');
       setSocketId(null);
-    };
+      setLastError(null);
+      return undefined;
+    }
 
-    const handleConnectError = (err) => {
-      setStatus('error');
-      setSocketId(null);
-      setLastError(err?.message || 'Socket.IO connection error');
-    };
+    setStatus('connecting');
+    setLastError(null);
 
-    const handleAlertNew = (payload) => {
-      const alertData = payload && payload.data ? payload.data : payload;
-      if (alertData && typeof onAlertRef.current === 'function') {
-        onAlertRef.current(alertData);
-      }
-    };
-
-    const handleTelemetryReceived = (payload) => {
-      const telemetryData = payload && payload.data ? payload.data : payload;
-      if (telemetryData && typeof onTelemetryRef.current === 'function') {
-        onTelemetryRef.current(telemetryData);
-      }
-    };
-
-    const handleRuleExecuted = (payload) => {
-      const execData = payload && payload.data ? payload.data : payload;
-      if (execData && typeof onRuleExecutedRef.current === 'function') {
-        onRuleExecutedRef.current(execData);
-      }
-    };
-
-    const handleRuleStatus = (payload) => {
-      const statusData = payload && payload.data ? payload.data : payload;
-      if (statusData && typeof onRuleStatusRef.current === 'function') {
-        onRuleStatusRef.current(statusData);
-      }
-    };
-
-    socket.on('connect', handleConnect);
-    socket.on('disconnect', handleDisconnect);
-    socket.on('connect_error', handleConnectError);
-    socket.on('alert:new', handleAlertNew);
-    socket.on('telemetry:received', handleTelemetryReceived);
-    socket.on('rule:executed', handleRuleExecuted);
-    socket.on('rule:status', handleRuleStatus);
+    const manager = createSocketConnectionManager({
+      onStatusChange: setStatus,
+      onSocketIdChange: setSocketId,
+      onLastErrorChange: setLastError,
+      onAlertNew: (data) => onAlertRef.current?.(data),
+      onTelemetryReceived: (data) => onTelemetryRef.current?.(data),
+      onRuleExecuted: (data) => onRuleExecutedRef.current?.(data),
+      onRuleStatus: (data) => onRuleStatusRef.current?.(data),
+      onUnauthorized: (msg) => onUnauthorizedRef.current?.(msg)
+    });
 
     return () => {
-      socket.off('connect', handleConnect);
-      socket.off('disconnect', handleDisconnect);
-      socket.off('connect_error', handleConnectError);
-      socket.off('alert:new', handleAlertNew);
-      socket.off('telemetry:received', handleTelemetryReceived);
-      socket.off('rule:executed', handleRuleExecuted);
-      socket.off('rule:status', handleRuleStatus);
-      socket.disconnect();
+      manager.cleanup();
     };
-  }, []);
+  }, [enabled]);
 
   return {
     status,

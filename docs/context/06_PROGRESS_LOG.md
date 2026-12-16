@@ -893,3 +893,30 @@ The following tasks remain pending and will proceed once the compiler contract i
    - Verified `server/scripts/loadTest.js` throughput: **50,425 writes/sec** (direct mode) and **11,244 writes/sec** (RxJS buffered mode) with `0.00%` error rate.
 4. **Live Full-Stack Browser + Backend + MongoDB Verification**:
    - Executed complete 20-step workflow against live `server.js` (`localhost:5000`), Vite frontend (`localhost:3000`), and MongoDB (`localhost:27017`): visual rule creation (`Source -> Filter -> Action`), save/reload persistence, activation, REST & Socket.IO telemetry, live execution counters, alert persistence, alert acknowledge/resolve, backend restart hydration, deactivation, and deletion.
+
+---
+
+## Phase 1 Checkpoints 1 & 2 — Backend Auth/RBAC & Frontend Auth Integration (16 December 2026)
+
+| Metadata | Details |
+| :--- | :--- |
+| **Activity** | Checkpoint 1 (Backend Auth, RBAC & Device-Scoped Keys) + Checkpoint 2 (Frontend Auth, Protected Routes & Admin UI) |
+| **Branch** | `kajal-backend` |
+| **Status** | Completed & Verified |
+
+### Completed Work
+1. **Checkpoint 1 — Backend Authentication, RBAC & Device-Scoped API Keys (`1a6ad60`)**:
+   - Added `User` (`admin`, `operator`, `viewer`, salted `scrypt` hashes) and `DeviceKey` (SHA-256 `keyHash`, `deviceId`/`deviceType`/`location` scope) models in `server/src/models/`.
+   - Implemented `auth.service.js`, `auth.controller.js`, `user.controller.js`, `deviceKey.controller.js`, and routes `/api/auth`, `/api/users`, `/api/device-keys`.
+   - Enforced production startup `JWT_SECRET` (`>= 32` chars) validation (`validateProductionEnv()`), mandatory `authRequired=true` in `production`, header-over-cookie credential precedence, Socket.IO `'dashboard'` room isolation from `deviceKey` sockets, and non-destructive `bootstrapAdminUser()`.
+   - Verified with `server/tests/authAndRbac.test.js` (51 assertions) and full 16-suite backend regression (**804 assertions passed, 0 failed**).
+2. **Checkpoint 2 — Frontend Authentication & RBAC UI Integration**:
+   - Removed `VITE_API_KEY` from `client/.env.example`, `client/src/config/env.js`, `client/src/services/api.js`, and `client/src/hooks/useSocket.js`.
+   - Configured `fetch` requests with `credentials: 'include'` and centralized HTTP `401` (session expiration) / `403` (permission denied) handling.
+   - Added `client/src/utils/permissions.js`, `client/src/utils/dashboardSession.js`, `client/src/context/AuthContext.jsx` (restores session via `GET /api/auth/me` with `AbortController` + monotonic request sequencing and fail-closed defaults, without storing secrets in `localStorage`), `LoginPage.jsx`, `UsersPage.jsx` (admin-only), and `DeviceKeysPage.jsx` (admin-only with one-time key reveal).
+   - Protected routes, cleared cached dashboard state on HTTP `401`/logout/user-switch (`clearTrackedDashboardState`), gated UI controls across `App.jsx`, `Layout.jsx`, `RulesPage.jsx`, and `AlertsPage.jsx`, and updated `useSocket` with silent session re-verification and bounded reconnect/Unauthorized handling.
+   - Added/updated Vitest suites (`permissions.test.js`, `api.test.js`, `components.test.jsx`, `AuthContext.test.jsx`, `useSocket.test.js`, `dashboardSession.test.js`): **8 test files, 48 tests passed, 0 failed**; Vite production build succeeded (`0` warnings, zero `VITE_API_KEY` or `localStorage` references in `dist/`).
+   - Re-verified full 16-suite backend regression (**804 assertions passed, 0 failed**).
+
+### Remaining Phase 1 / Production Items
+- Express `trust proxy` configuration, `CLIENT_URL`/`MONGODB_URI` production env validation, Socket.IO per-socket rate limiting, alert cooldown/duplicate suppression, multi-action fan-out deduplication/execution counting, frontend-backend rule validation parity, runtime rule error DB sync, and Docker/Compose/Nginx deployment configurations remain scheduled for upcoming Phase 1 checkpoints.

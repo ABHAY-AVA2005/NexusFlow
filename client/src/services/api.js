@@ -1,13 +1,26 @@
 import { config } from '../config/env';
 
 class ApiError extends Error {
-  constructor(message, { status = 0, errors = [], details = null } = {}) {
+  constructor(message, { status = 0, errors = [], details = null, aborted = false } = {}) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.errors = errors;
     this.details = details;
+    this.aborted = aborted;
   }
+}
+
+let authHandlers = {
+  onUnauthorized: null,
+  onForbidden: null
+};
+
+export function setAuthHandlers(handlers = {}) {
+  authHandlers = {
+    onUnauthorized: typeof handlers.onUnauthorized === 'function' ? handlers.onUnauthorized : null,
+    onForbidden: typeof handlers.onForbidden === 'function' ? handlers.onForbidden : null
+  };
 }
 
 const buildQueryString = (params = {}) => {
@@ -24,19 +37,28 @@ const buildQueryString = (params = {}) => {
 async function request(path, options = {}) {
   const url = `${config.apiBaseUrl}${path}`;
   const controller = new AbortController();
+  const externalSignal = options.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
   const timeoutMs = options.timeoutMs || 10000;
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const response = await fetch(url, {
       method: options.method || 'GET',
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
-        ...(config.apiKey ? { 'X-API-Key': config.apiKey } : {}),
         ...(options.headers || {})
       },
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-      signal: options.signal || controller.signal
+      signal: controller.signal
     });
 
     let payload = null;
@@ -50,11 +72,19 @@ async function request(path, options = {}) {
 
     if (!response.ok) {
       const msg = payload?.message || `Request failed with HTTP ${response.status}`;
-      throw new ApiError(msg, {
+      const apiErr = new ApiError(msg, {
         status: response.status,
         errors: Array.isArray(payload?.errors) ? payload.errors : [],
         details: payload?.details || null
       });
+
+      if (response.status === 401 && !options.skipAuthEvents) {
+        authHandlers.onUnauthorized?.(apiErr);
+      } else if (response.status === 403 && !options.skipAuthEvents) {
+        authHandlers.onForbidden?.(apiErr);
+      }
+
+      throw apiErr;
     }
 
     return payload;
@@ -63,6 +93,9 @@ async function request(path, options = {}) {
       throw err;
     }
     if (err.name === 'AbortError') {
+      if (externalSignal?.aborted) {
+        throw new ApiError('Request aborted.', { status: 0, aborted: true });
+      }
       throw new ApiError('Request timed out while contacting the backend server.', { status: 0 });
     }
     throw new ApiError(
@@ -71,6 +104,9 @@ async function request(path, options = {}) {
     );
   } finally {
     clearTimeout(timeoutId);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
   }
 }
 
@@ -81,7 +117,10 @@ export const fetchHealth = async () => {
   const timeoutId = setTimeout(() => controller.abort(), 5000);
 
   try {
-    const response = await fetch(url, { signal: controller.signal });
+    const response = await fetch(url, {
+      credentials: 'include',
+      signal: controller.signal
+    });
     const data = await response.json();
     return {
       reachable: true,
@@ -101,11 +140,76 @@ export const fetchHealth = async () => {
   }
 };
 
+// Authentication
+export const fetchCurrentUser = (options = {}) => {
+  return request('/api/auth/me', { ...options, skipAuthEvents: true });
+};
+
+export const loginUser = (credentials) => {
+  return request('/api/auth/login', {
+    method: 'POST',
+    body: credentials,
+    skipAuthEvents: true
+  });
+};
+
+export const logoutUser = () => {
+  return request('/api/auth/logout', {
+    method: 'POST',
+    skipAuthEvents: true
+  });
+};
+
+// Admin User Management
+export const fetchUsers = () => {
+  return request('/api/users');
+};
+
+export const createUser = (payload) => {
+  return request('/api/users', {
+    method: 'POST',
+    body: payload
+  });
+};
+
+export const updateUser = (id, payload) => {
+  return request(`/api/users/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: payload
+  });
+};
+
+// Admin Device API Key Management
+export const fetchDeviceKeys = () => {
+  return request('/api/device-keys');
+};
+
+export const createDeviceKey = (payload) => {
+  return request('/api/device-keys', {
+    method: 'POST',
+    body: payload
+  });
+};
+
+export const revokeDeviceKey = (keyId) => {
+  return request(`/api/device-keys/${encodeURIComponent(keyId)}/revoke`, {
+    method: 'PATCH'
+  });
+};
+
+export const deleteDeviceKey = (keyId) => {
+  return request(`/api/device-keys/${encodeURIComponent(keyId)}`, {
+    method: 'DELETE'
+  });
+};
+
+// Telemetry
 export const fetchTelemetry = (params = {}) => {
   const qs = buildQueryString(params);
   return request(`/api/telemetry${qs}`);
 };
 
+// Rules
 export const fetchRules = (params = {}) => {
   const qs = buildQueryString(params);
   return request(`/api/rules${qs}`);
@@ -147,6 +251,7 @@ export const deactivateRule = (graphId) => {
   });
 };
 
+// Alerts
 export const fetchAlerts = (params = {}) => {
   const qs = buildQueryString(params);
   return request(`/api/alerts${qs}`);

@@ -26,6 +26,7 @@ import { NodeConfigPanel } from '../components/rules/NodeConfigPanel';
 import { RuleFlowCanvas } from '../components/rules/RuleFlowCanvas';
 import { StatusBadge } from '../components/StatusBadge';
 import { EmptyState, ErrorBanner, LoadingState } from '../components/StateNotice';
+import { useAuth } from '../context/AuthContext';
 import { formatDateTime } from '../utils/formatters';
 import {
   createDefaultStarterGraph,
@@ -66,8 +67,13 @@ function createEmptyRuleDraft(starter = true) {
   };
 }
 
-function RulesWorkspace({ liveRuleEvent, refreshSignal, onRulesMutated }) {
+function RulesWorkspace({ liveRuleEvent, refreshSignal, onRulesMutated, permissions: propPermissions }) {
   const { fitView } = useReactFlow();
+  const { permissions: ctxPermissions } = useAuth();
+  const permissions = propPermissions || ctxPermissions;
+  const canEditRules = Boolean(permissions?.canCreateEditRules);
+  const canToggleRules = Boolean(permissions?.canToggleRules);
+  const canDeleteRules = Boolean(permissions?.canDeleteRules);
 
   const [rules, setRules] = useState([]);
   const [rulesLoading, setRulesLoading] = useState(true);
@@ -84,6 +90,7 @@ function RulesWorkspace({ liveRuleEvent, refreshSignal, onRulesMutated }) {
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
 
   const isLockedActive = draft.mode === 'edit' && (draft.active || draft.isLive);
+  const isEditorReadOnly = isLockedActive || !canEditRules;
 
   const loadRulesList = useCallback(async ({ silent = false } = {}) => {
     if (!silent) setRulesLoading(true);
@@ -275,7 +282,7 @@ function RulesWorkspace({ liveRuleEvent, refreshSignal, onRulesMutated }) {
   }, []);
 
   const addNodeAtPosition = useCallback((nodeType, position) => {
-    if (isLockedActive) return;
+    if (isEditorReadOnly) return;
     const meta = getNodeMeta(nodeType);
     setDraft((prev) => {
       const id = makeNodeId(nodeType, prev.nodes);
@@ -303,10 +310,10 @@ function RulesWorkspace({ liveRuleEvent, refreshSignal, onRulesMutated }) {
     });
     setIsDirty(true);
     setValidationErrors([]);
-  }, [isLockedActive]);
+  }, [isEditorReadOnly]);
 
   const handleDeleteNode = useCallback((nodeId) => {
-    if (isLockedActive) return;
+    if (isEditorReadOnly) return;
     setDraft((prev) => ({
       ...prev,
       nodes: prev.nodes.filter((n) => n.id !== nodeId),
@@ -314,10 +321,10 @@ function RulesWorkspace({ liveRuleEvent, refreshSignal, onRulesMutated }) {
     }));
     setSelectedNodeId((curr) => (curr === nodeId ? null : curr));
     setIsDirty(true);
-  }, [isLockedActive]);
+  }, [isEditorReadOnly]);
 
   const handleDeleteSelected = useCallback(() => {
-    if (isLockedActive) return;
+    if (isEditorReadOnly) return;
     setDraft((prev) => {
       const selectedNodeIds = new Set(
         prev.nodes.filter((n) => n.selected || n.id === selectedNodeId).map((n) => n.id)
@@ -330,10 +337,10 @@ function RulesWorkspace({ liveRuleEvent, refreshSignal, onRulesMutated }) {
     });
     setSelectedNodeId(null);
     setIsDirty(true);
-  }, [isLockedActive, selectedNodeId]);
+  }, [isEditorReadOnly, selectedNodeId]);
 
   const handleSaveNodeConfig = useCallback((nodeId, updates) => {
-    if (isLockedActive) return;
+    if (isEditorReadOnly) return;
     setDraft((prev) => ({
       ...prev,
       nodes: prev.nodes.map((node) =>
@@ -352,7 +359,7 @@ function RulesWorkspace({ liveRuleEvent, refreshSignal, onRulesMutated }) {
     setIsDirty(true);
     setValidationErrors([]);
     setNotice({ type: 'success', message: `Updated configuration for node "${nodeId}".` });
-  }, [isLockedActive]);
+  }, [isEditorReadOnly]);
 
   const handleValidateClick = () => {
     clearFeedback();
@@ -374,6 +381,13 @@ function RulesWorkspace({ liveRuleEvent, refreshSignal, onRulesMutated }) {
 
   const handleSaveRule = async () => {
     clearFeedback();
+    if (!canEditRules) {
+      setApiError({
+        message: 'Read-only role: creating or modifying rules requires Operator or Admin permissions.',
+        details: []
+      });
+      return;
+    }
     if (isLockedActive) {
       setApiError({
         message: 'Active rules cannot be edited directly. Deactivate the rule first.',
@@ -604,42 +618,46 @@ function RulesWorkspace({ liveRuleEvent, refreshSignal, onRulesMutated }) {
           </div>
 
           <div className="rule-header-actions">
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={handleNewRule}
-              disabled={Boolean(busyAction)}
-            >
-              <Plus size={14} />
-              New Rule
-            </button>
+            {canEditRules && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={handleNewRule}
+                  disabled={Boolean(busyAction)}
+                >
+                  <Plus size={14} />
+                  New Rule
+                </button>
 
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={handleValidateClick}
-              disabled={Boolean(busyAction)}
-            >
-              <ShieldCheck size={14} />
-              Validate
-            </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={handleValidateClick}
+                  disabled={Boolean(busyAction)}
+                >
+                  <ShieldCheck size={14} />
+                  Validate
+                </button>
 
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={handleSaveRule}
-              disabled={Boolean(busyAction) || isLockedActive}
-              title={isLockedActive ? 'Deactivate the rule before saving edits' : 'Save rule to backend'}
-            >
-              <Save size={14} />
-              {busyAction === 'save'
-                ? 'Saving...'
-                : draft.mode === 'create'
-                  ? 'Create Rule'
-                  : 'Save Changes'}
-            </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={handleSaveRule}
+                  disabled={Boolean(busyAction) || isLockedActive}
+                  title={isLockedActive ? 'Deactivate the rule before saving edits' : 'Save rule to backend'}
+                >
+                  <Save size={14} />
+                  {busyAction === 'save'
+                    ? 'Saving...'
+                    : draft.mode === 'create'
+                      ? 'Create Rule'
+                      : 'Save Changes'}
+                </button>
+              </>
+            )}
 
-            {draft.mode === 'edit' && !draft.active && !draft.isLive && (
+            {canToggleRules && draft.mode === 'edit' && !draft.active && !draft.isLive && (
               <button
                 type="button"
                 className="btn btn-success btn-sm"
@@ -652,7 +670,7 @@ function RulesWorkspace({ liveRuleEvent, refreshSignal, onRulesMutated }) {
               </button>
             )}
 
-            {draft.mode === 'edit' && (draft.active || draft.isLive) && (
+            {canToggleRules && draft.mode === 'edit' && (draft.active || draft.isLive) && (
               <button
                 type="button"
                 className="btn btn-warning btn-sm"
@@ -698,6 +716,12 @@ function RulesWorkspace({ liveRuleEvent, refreshSignal, onRulesMutated }) {
           )}
         </div>
 
+        {!canEditRules && (
+          <div className="info-banner" role="status" style={{ marginBottom: 12 }}>
+            <span>Read-only access (Viewer role): creating, editing, activating, and deleting rules are restricted.</span>
+          </div>
+        )}
+
         {/* Rule Metadata & Scope Inputs */}
         <div className="rule-meta-grid">
           <label className="field">
@@ -705,7 +729,7 @@ function RulesWorkspace({ liveRuleEvent, refreshSignal, onRulesMutated }) {
             <input
               type="text"
               value={draft.graphId}
-              disabled={draft.mode === 'edit'}
+              disabled={draft.mode === 'edit' || isEditorReadOnly}
               onChange={(e) => {
                 setDraft((prev) => ({ ...prev, graphId: e.target.value }));
                 setIsDirty(true);
@@ -719,7 +743,7 @@ function RulesWorkspace({ liveRuleEvent, refreshSignal, onRulesMutated }) {
             <input
               type="text"
               value={draft.name}
-              disabled={isLockedActive}
+              disabled={isEditorReadOnly}
               onChange={(e) => {
                 setDraft((prev) => ({ ...prev, name: e.target.value }));
                 setIsDirty(true);
@@ -733,7 +757,7 @@ function RulesWorkspace({ liveRuleEvent, refreshSignal, onRulesMutated }) {
             <input
               type="text"
               value={draft.description}
-              disabled={isLockedActive}
+              disabled={isEditorReadOnly}
               onChange={(e) => {
                 setDraft((prev) => ({ ...prev, description: e.target.value }));
                 setIsDirty(true);
@@ -747,7 +771,7 @@ function RulesWorkspace({ liveRuleEvent, refreshSignal, onRulesMutated }) {
             <input
               type="text"
               value={draft.scope.deviceId}
-              disabled={isLockedActive}
+              disabled={isEditorReadOnly}
               onChange={(e) => {
                 setDraft((prev) => ({
                   ...prev,
@@ -764,7 +788,7 @@ function RulesWorkspace({ liveRuleEvent, refreshSignal, onRulesMutated }) {
             <input
               type="text"
               value={draft.scope.deviceType}
-              disabled={isLockedActive}
+              disabled={isEditorReadOnly}
               onChange={(e) => {
                 setDraft((prev) => ({
                   ...prev,
@@ -781,7 +805,7 @@ function RulesWorkspace({ liveRuleEvent, refreshSignal, onRulesMutated }) {
             <input
               type="text"
               value={draft.scope.location}
-              disabled={isLockedActive}
+              disabled={isEditorReadOnly}
               onChange={(e) => {
                 setDraft((prev) => ({
                   ...prev,
@@ -799,7 +823,7 @@ function RulesWorkspace({ liveRuleEvent, refreshSignal, onRulesMutated }) {
       <section className="rule-builder-workspace">
         <aside className="panel rule-sidebar-panel">
           <NodePalette
-            disabled={isLockedActive}
+            disabled={isEditorReadOnly}
             onAddNode={(nodeType) => addNodeAtPosition(nodeType)}
           />
         </aside>
@@ -807,9 +831,11 @@ function RulesWorkspace({ liveRuleEvent, refreshSignal, onRulesMutated }) {
         <div className="panel rule-canvas-panel">
           <div className="rule-canvas-toolbar">
             <div className="cell-muted">
-              {isLockedActive
-                ? 'Locked (Active Rule): Deactivate to modify nodes or connections.'
-                : 'Connect right handles to left handles. Select a node or edge and press Delete to remove.'}
+              {!canEditRules
+                ? 'Read-Only Mode (Viewer): Inspect rule topology below.'
+                : isLockedActive
+                  ? 'Locked (Active Rule): Deactivate to modify nodes or connections.'
+                  : 'Connect right handles to left handles. Select a node or edge and press Delete to remove.'}
             </div>
             <div className="row-actions">
               <button
@@ -820,22 +846,24 @@ function RulesWorkspace({ liveRuleEvent, refreshSignal, onRulesMutated }) {
                 <Maximize2 size={13} />
                 Fit View
               </button>
-              <button
-                type="button"
-                className="btn btn-danger-outline btn-xs"
-                disabled={isLockedActive || !hasSelection}
-                onClick={handleDeleteSelected}
-              >
-                <Trash2 size={13} />
-                Delete Selected
-              </button>
+              {canEditRules && (
+                <button
+                  type="button"
+                  className="btn btn-danger-outline btn-xs"
+                  disabled={isEditorReadOnly || !hasSelection}
+                  onClick={handleDeleteSelected}
+                >
+                  <Trash2 size={13} />
+                  Delete Selected
+                </button>
+              )}
             </div>
           </div>
 
           <RuleFlowCanvas
             nodes={draft.nodes}
             edges={draft.edges}
-            readOnly={isLockedActive}
+            readOnly={isEditorReadOnly}
             selectedNodeId={selectedNodeId}
             onNodesChangeRaw={handleNodesChangeRaw}
             onEdgesChangeRaw={handleEdgesChangeRaw}
@@ -850,7 +878,7 @@ function RulesWorkspace({ liveRuleEvent, refreshSignal, onRulesMutated }) {
         <aside className="panel rule-config-panel">
           <NodeConfigPanel
             node={selectedNode}
-            disabled={isLockedActive}
+            disabled={isEditorReadOnly}
             onSave={handleSaveNodeConfig}
             onCancel={() => setSelectedNodeId(null)}
             onDelete={handleDeleteNode}
@@ -945,101 +973,105 @@ function RulesWorkspace({ liveRuleEvent, refreshSignal, onRulesMutated }) {
                             {isCurrent ? 'Loaded' : 'Open'}
                           </button>
 
-                          {isRuleOn ? (
-                            <button
-                              type="button"
-                              className="btn btn-warning btn-xs"
-                              disabled={Boolean(busyAction)}
-                              onClick={async () => {
-                                clearFeedback();
-                                setBusyAction(`deact:${rule.graphId}`);
-                                try {
-                                  await deactivateRule(rule.graphId);
-                                  await loadRulesList({ silent: true });
-                                  if (isCurrent) {
-                                    const fresh = await fetchRuleByGraphId(rule.graphId);
-                                    if (fresh?.data) applyLoadedRule(fresh.data);
+                          {canToggleRules && (
+                            isRuleOn ? (
+                              <button
+                                type="button"
+                                className="btn btn-warning btn-xs"
+                                disabled={Boolean(busyAction)}
+                                onClick={async () => {
+                                  clearFeedback();
+                                  setBusyAction(`deact:${rule.graphId}`);
+                                  try {
+                                    await deactivateRule(rule.graphId);
+                                    await loadRulesList({ silent: true });
+                                    if (isCurrent) {
+                                      const fresh = await fetchRuleByGraphId(rule.graphId);
+                                      if (fresh?.data) applyLoadedRule(fresh.data);
+                                    }
+                                    onRulesMutated?.();
+                                    setNotice({
+                                      type: 'success',
+                                      message: `Rule "${rule.graphId}" deactivated.`
+                                    });
+                                  } catch (err) {
+                                    setApiError({
+                                      message: err.message || 'Failed to deactivate rule.',
+                                      details: err.errors || []
+                                    });
+                                  } finally {
+                                    setBusyAction('');
                                   }
-                                  onRulesMutated?.();
-                                  setNotice({
-                                    type: 'success',
-                                    message: `Rule "${rule.graphId}" deactivated.`
-                                  });
-                                } catch (err) {
-                                  setApiError({
-                                    message: err.message || 'Failed to deactivate rule.',
-                                    details: err.errors || []
-                                  });
-                                } finally {
-                                  setBusyAction('');
-                                }
-                              }}
-                            >
-                              Deactivate
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              className="btn btn-success btn-xs"
-                              disabled={Boolean(busyAction)}
-                              onClick={async () => {
-                                clearFeedback();
-                                setBusyAction(`act:${rule.graphId}`);
-                                try {
-                                  await activateRule(rule.graphId);
-                                  await loadRulesList({ silent: true });
-                                  if (isCurrent) {
-                                    const fresh = await fetchRuleByGraphId(rule.graphId);
-                                    if (fresh?.data) applyLoadedRule(fresh.data);
+                                }}
+                              >
+                                Deactivate
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="btn btn-success btn-xs"
+                                disabled={Boolean(busyAction)}
+                                onClick={async () => {
+                                  clearFeedback();
+                                  setBusyAction(`act:${rule.graphId}`);
+                                  try {
+                                    await activateRule(rule.graphId);
+                                    await loadRulesList({ silent: true });
+                                    if (isCurrent) {
+                                      const fresh = await fetchRuleByGraphId(rule.graphId);
+                                      if (fresh?.data) applyLoadedRule(fresh.data);
+                                    }
+                                    onRulesMutated?.();
+                                    setNotice({
+                                      type: 'success',
+                                      message: `Rule "${rule.graphId}" activated.`
+                                    });
+                                  } catch (err) {
+                                    setApiError({
+                                      message: err.message || 'Failed to activate rule.',
+                                      details: err.errors || []
+                                    });
+                                  } finally {
+                                    setBusyAction('');
                                   }
-                                  onRulesMutated?.();
-                                  setNotice({
-                                    type: 'success',
-                                    message: `Rule "${rule.graphId}" activated.`
-                                  });
-                                } catch (err) {
-                                  setApiError({
-                                    message: err.message || 'Failed to activate rule.',
-                                    details: err.errors || []
-                                  });
-                                } finally {
-                                  setBusyAction('');
-                                }
-                              }}
-                            >
-                              Activate
-                            </button>
+                                }}
+                              >
+                                Activate
+                              </button>
+                            )
                           )}
 
-                          {isConfirmingDelete ? (
-                            <>
+                          {canDeleteRules && (
+                            isConfirmingDelete ? (
+                              <>
+                                <button
+                                  type="button"
+                                  className="btn btn-danger btn-xs"
+                                  disabled={Boolean(busyAction)}
+                                  onClick={() => handleDeleteRule(rule.graphId)}
+                                >
+                                  Confirm
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-xs"
+                                  disabled={Boolean(busyAction)}
+                                  onClick={() => setConfirmDeleteId(null)}
+                                >
+                                  Cancel
+                                </button>
+                              </>
+                            ) : (
                               <button
                                 type="button"
-                                className="btn btn-danger btn-xs"
+                                className="btn btn-danger-outline btn-xs"
                                 disabled={Boolean(busyAction)}
-                                onClick={() => handleDeleteRule(rule.graphId)}
+                                onClick={() => setConfirmDeleteId(rule.graphId)}
+                                title={`Delete ${rule.graphId}`}
                               >
-                                Confirm
+                                <Trash2 size={13} />
                               </button>
-                              <button
-                                type="button"
-                                className="btn btn-secondary btn-xs"
-                                disabled={Boolean(busyAction)}
-                                onClick={() => setConfirmDeleteId(null)}
-                              >
-                                Cancel
-                              </button>
-                            </>
-                          ) : (
-                            <button
-                              type="button"
-                              className="btn btn-danger-outline btn-xs"
-                              disabled={Boolean(busyAction)}
-                              onClick={() => setConfirmDeleteId(rule.graphId)}
-                              title={`Delete ${rule.graphId}`}
-                            >
-                              <Trash2 size={13} />
-                            </button>
+                            )
                           )}
                         </div>
                       </td>

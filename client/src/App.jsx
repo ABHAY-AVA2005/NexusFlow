@@ -1,45 +1,122 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bell, X } from 'lucide-react';
+import { Bell, ShieldAlert, X } from 'lucide-react';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import { Layout } from './components/Layout';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { LoadingState } from './components/StateNotice';
+import { ErrorBanner, LoadingState } from './components/StateNotice';
 import { StatusBadge } from './components/StatusBadge';
 import { DashboardPage } from './pages/DashboardPage';
 import { TelemetryPage } from './pages/TelemetryPage';
 import { AlertsPage } from './pages/AlertsPage';
+import { LoginPage } from './pages/LoginPage';
+import { UsersPage } from './pages/UsersPage';
+import { DeviceKeysPage } from './pages/DeviceKeysPage';
 import { useSocket } from './hooks/useSocket';
 import { fetchAlerts, fetchHealth, fetchRules, fetchTelemetry } from './services/api';
+import {
+  clearTrackedDashboardState,
+  createEmptyDashboardSession,
+  resolveAuthSessionCleanup
+} from './utils/dashboardSession';
 
 const RulesPage = lazy(() =>
   import('./pages/RulesPage').then((mod) => ({ default: mod.RulesPage }))
 );
 
-export default function App() {
-  const [activePage, setActivePage] = useState('dashboard');
-  const [health, setHealth] = useState(null);
-  const [rules, setRules] = useState([]);
-  const [telemetryRecords, setTelemetryRecords] = useState([]);
-  const [alerts, setAlerts] = useState([]);
-  const [totalAlerts, setTotalAlerts] = useState(0);
-  const [openAlertsCount, setOpenAlertsCount] = useState(0);
+export function AppShell({ initialPage = 'dashboard' }) {
+  const {
+    authLoading,
+    authenticated,
+    authRequired,
+    user,
+    sessionError,
+    authNotice,
+    forbiddenMessage,
+    permissions,
+    canAccess,
+    restoreSession,
+    login,
+    logout,
+    clearForbidden
+  } = useAuth();
 
-  const [loading, setLoading] = useState(true);
+  const [activePage, setActivePage] = useState(initialPage);
+  const [showLoginView, setShowLoginView] = useState(false);
+
+  const [health, setHealth] = useState(null);
+  const [dashboardSession, setDashboardSession] = useState(createEmptyDashboardSession);
+  const {
+    rules,
+    telemetryRecords,
+    alerts,
+    totalAlerts,
+    openAlertsCount,
+    liveAlertEvent,
+    liveTelemetryEvent,
+    liveRuleEvent,
+    liveAlertToast
+  } = dashboardSession;
+
+  const [loading, setLoading] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [refreshSignal, setRefreshSignal] = useState(0);
+  const [sessionEpoch, setSessionEpoch] = useState(0);
 
-  const [liveAlertEvent, setLiveAlertEvent] = useState(null);
-  const [liveTelemetryEvent, setLiveTelemetryEvent] = useState(null);
-  const [liveRuleEvent, setLiveRuleEvent] = useState(null);
-  const [liveAlertToast, setLiveAlertToast] = useState(null);
   const seenAlertIdsRef = useRef(new Set());
+  const dashboardFetchSeqRef = useRef(0);
+  const prevAuthRef = useRef({
+    authenticated,
+    authRequired,
+    userId: user?.id ? String(user.id) : ''
+  });
+
+  const clearSessionData = useCallback(() => {
+    clearTrackedDashboardState({
+      seenAlertIds: seenAlertIdsRef.current,
+      fetchSeqRef: dashboardFetchSeqRef,
+      setDashboardSession,
+      setError,
+      setLoading,
+      setIsRefreshing,
+      setSessionEpoch
+    });
+  }, []);
+
+  const canLoadDashboard =
+    !authLoading &&
+    (!authRequired || authenticated) &&
+    permissions.canViewDashboard &&
+    !showLoginView;
+
+  useEffect(() => {
+    if (authLoading) return;
+    const nextAuth = {
+      authenticated,
+      authRequired,
+      userId: user?.id ? String(user.id) : ''
+    };
+    const cleanupDecision = resolveAuthSessionCleanup(prevAuthRef.current, nextAuth);
+    prevAuthRef.current = nextAuth;
+
+    if (cleanupDecision.shouldClear) {
+      clearSessionData();
+    }
+    if (cleanupDecision.resetNavigation) {
+      setShowLoginView(false);
+      setActivePage('dashboard');
+    }
+  }, [authLoading, authenticated, authRequired, user?.id, clearSessionData]);
 
   const loadDashboardData = useCallback(async ({ silent = false } = {}) => {
+    if (!canLoadDashboard) return;
+    const fetchSeq = ++dashboardFetchSeqRef.current;
     if (!silent) setLoading(true);
     setIsRefreshing(true);
     setError('');
 
     const healthInfo = await fetchHealth();
+    if (fetchSeq !== dashboardFetchSeqRef.current) return;
     setHealth(healthInfo);
 
     if (!healthInfo.reachable) {
@@ -57,36 +134,50 @@ export default function App() {
         fetchAlerts({ status: 'open', limit: 1 })
       ]);
 
+      if (fetchSeq !== dashboardFetchSeqRef.current) return;
+
       const nextAlerts = Array.isArray(alertsRes.data) ? alertsRes.data : [];
       for (const a of nextAlerts) {
         const id = a._id || a.id;
         if (id) seenAlertIdsRef.current.add(id);
       }
-      setTelemetryRecords(Array.isArray(telemetryRes.data) ? telemetryRes.data : []);
-      setRules(Array.isArray(rulesRes.data) ? rulesRes.data : []);
-      setAlerts(nextAlerts);
-      setTotalAlerts(alertsRes.pagination?.total ?? 0);
-      setOpenAlertsCount(openAlertsRes.pagination?.total ?? 0);
+
+      setDashboardSession((prev) => ({
+        ...prev,
+        telemetryRecords: Array.isArray(telemetryRes.data) ? telemetryRes.data : [],
+        rules: Array.isArray(rulesRes.data) ? rulesRes.data : [],
+        alerts: nextAlerts,
+        totalAlerts: alertsRes.pagination?.total ?? 0,
+        openAlertsCount: openAlertsRes.pagination?.total ?? 0
+      }));
     } catch (err) {
-      setError(err.message || 'Failed to load dashboard data from backend APIs.');
+      if (fetchSeq !== dashboardFetchSeqRef.current) return;
+      if (err?.status !== 401) {
+        setError(err.message || 'Failed to load dashboard data from backend APIs.');
+      }
     } finally {
-      setLoading(false);
-      setIsRefreshing(false);
+      if (fetchSeq === dashboardFetchSeqRef.current) {
+        setLoading(false);
+        setIsRefreshing(false);
+      }
     }
-  }, []);
+  }, [canLoadDashboard]);
 
   useEffect(() => {
-    loadDashboardData();
-  }, [loadDashboardData]);
+    if (canLoadDashboard) {
+      loadDashboardData();
+    }
+  }, [canLoadDashboard, loadDashboardData]);
 
-  // Periodic health check so API/MongoDB indicator updates automatically
+  // Periodic health check while dashboard session is active
   useEffect(() => {
+    if (!canLoadDashboard) return undefined;
     const timer = setInterval(async () => {
       const nextHealth = await fetchHealth();
       setHealth(nextHealth);
     }, 30000);
     return () => clearInterval(timer);
-  }, []);
+  }, [canLoadDashboard]);
 
   const handleAlertNew = useCallback((incomingAlert) => {
     const normalized = {
@@ -95,14 +186,9 @@ export default function App() {
       createdAt: incomingAlert.timestamp || incomingAlert.createdAt
     };
 
-    setLiveAlertEvent(normalized);
-    setLiveAlertToast(normalized);
-
     const id = normalized._id;
-    if (id && seenAlertIdsRef.current.has(id)) {
-      return;
-    }
-    if (id) {
+    const isDuplicate = Boolean(id && seenAlertIdsRef.current.has(id));
+    if (!isDuplicate && id) {
       seenAlertIdsRef.current.add(id);
       if (seenAlertIdsRef.current.size > 500) {
         const oldest = seenAlertIdsRef.current.values().next().value;
@@ -110,29 +196,50 @@ export default function App() {
       }
     }
 
-    setTotalAlerts((c) => c + 1);
-    if ((normalized.status || 'open') === 'open') {
-      setOpenAlertsCount((c) => c + 1);
-    }
-    setAlerts((prev) => [normalized, ...prev].slice(0, 10));
+    setDashboardSession((prev) => {
+      if (isDuplicate) {
+        return {
+          ...prev,
+          liveAlertEvent: normalized,
+          liveAlertToast: normalized
+        };
+      }
+      return {
+        ...prev,
+        liveAlertEvent: normalized,
+        liveAlertToast: normalized,
+        totalAlerts: prev.totalAlerts + 1,
+        openAlertsCount:
+          (normalized.status || 'open') === 'open'
+            ? prev.openAlertsCount + 1
+            : prev.openAlertsCount,
+        alerts: [normalized, ...prev.alerts].slice(0, 10)
+      };
+    });
   }, []);
 
   const handleTelemetryReceived = useCallback((incomingTelemetry) => {
-    setLiveTelemetryEvent(incomingTelemetry);
-    setTelemetryRecords((prev) => {
+    setDashboardSession((prev) => {
       const id = incomingTelemetry.id || incomingTelemetry._id;
-      if (id && prev.some((r) => (r._id || r.id) === id)) {
-        return prev;
-      }
-      return [incomingTelemetry, ...prev].slice(0, 100);
+      const alreadyPresent =
+        Boolean(id) && prev.telemetryRecords.some((r) => (r._id || r.id) === id);
+      return {
+        ...prev,
+        liveTelemetryEvent: incomingTelemetry,
+        telemetryRecords: alreadyPresent
+          ? prev.telemetryRecords
+          : [incomingTelemetry, ...prev.telemetryRecords].slice(0, 100)
+      };
     });
   }, []);
 
   const handleRuleExecuted = useCallback((execData) => {
     if (!execData?.graphId) return;
-    setLiveRuleEvent({ kind: 'executed', ...execData, _eventSeq: Date.now() + Math.random() });
-    setRules((prev) =>
-      prev.map((rule) =>
+    const nextEvent = { kind: 'executed', ...execData, _eventSeq: Date.now() + Math.random() };
+    setDashboardSession((prev) => ({
+      ...prev,
+      liveRuleEvent: nextEvent,
+      rules: prev.rules.map((rule) =>
         rule.graphId === execData.graphId
           ? {
               ...rule,
@@ -150,53 +257,74 @@ export default function App() {
             }
           : rule
       )
-    );
+    }));
   }, []);
 
   const handleRuleStatus = useCallback(
     (statusData) => {
       if (!statusData?.graphId) return;
-      setLiveRuleEvent({ kind: 'status', ...statusData, _eventSeq: Date.now() + Math.random() });
+      const nextEvent = { kind: 'status', ...statusData, _eventSeq: Date.now() + Math.random() };
+      const fetchSeq = dashboardFetchSeqRef.current;
 
-      if (statusData.event === 'deleted') {
-        setRules((prev) => prev.filter((rule) => rule.graphId !== statusData.graphId));
-        return;
-      }
+      setDashboardSession((prev) => {
+        if (statusData.event === 'deleted') {
+          return {
+            ...prev,
+            liveRuleEvent: nextEvent,
+            rules: prev.rules.filter((rule) => rule.graphId !== statusData.graphId)
+          };
+        }
+
+        if (statusData.event === 'created' || statusData.event === 'updated') {
+          return {
+            ...prev,
+            liveRuleEvent: nextEvent
+          };
+        }
+
+        return {
+          ...prev,
+          liveRuleEvent: nextEvent,
+          rules: prev.rules.map((rule) =>
+            rule.graphId === statusData.graphId
+              ? {
+                  ...rule,
+                  active: Boolean(statusData.active),
+                  isLive: Boolean(statusData.isLive),
+                  runtime: statusData.isLive
+                    ? { ...(rule.runtime || {}), ...(statusData.runtime || {}) }
+                    : null
+                }
+              : rule
+          )
+        };
+      });
 
       if (statusData.event === 'created' || statusData.event === 'updated') {
         fetchRules()
           .then((res) => {
+            if (fetchSeq !== dashboardFetchSeqRef.current) return;
             if (Array.isArray(res?.data)) {
-              setRules(res.data);
+              setDashboardSession((prev) => ({ ...prev, rules: res.data }));
             }
           })
           .catch(() => {});
-        return;
       }
-
-      setRules((prev) =>
-        prev.map((rule) =>
-          rule.graphId === statusData.graphId
-            ? {
-                ...rule,
-                active: Boolean(statusData.active),
-                isLive: Boolean(statusData.isLive),
-                runtime: statusData.isLive
-                  ? { ...(rule.runtime || {}), ...(statusData.runtime || {}) }
-                  : null
-              }
-            : rule
-        )
-      );
     },
     []
   );
 
+  const handleSocketUnauthorized = useCallback(() => {
+    return restoreSession({ silent: true });
+  }, [restoreSession]);
+
   const { status: socketStatus } = useSocket({
+    enabled: canLoadDashboard,
     onAlertNew: handleAlertNew,
     onTelemetryReceived: handleTelemetryReceived,
     onRuleExecuted: handleRuleExecuted,
-    onRuleStatus: handleRuleStatus
+    onRuleStatus: handleRuleStatus,
+    onUnauthorized: handleSocketUnauthorized
   });
 
   const totalDevices = useMemo(() => {
@@ -213,16 +341,95 @@ export default function App() {
     setRefreshSignal((s) => s + 1);
   };
 
+  const handleLogin = async (credentials) => {
+    const nextUser = await login(credentials);
+    clearSessionData();
+    setShowLoginView(false);
+    setActivePage('dashboard');
+    return nextUser;
+  };
+
+  const handleLogout = async () => {
+    await logout();
+    clearSessionData();
+    setShowLoginView(false);
+    setActivePage('dashboard');
+  };
+
+  const handleNavigate = (pageId) => {
+    clearForbidden();
+    setActivePage(pageId);
+  };
+
+  if (authLoading) {
+    return (
+      <div className="login-shell">
+        <div className="panel" style={{ minWidth: 320 }}>
+          <LoadingState message="Restoring authentication session..." />
+        </div>
+      </div>
+    );
+  }
+
+  if ((authRequired && !authenticated) || showLoginView) {
+    return (
+      <LoginPage
+        onLogin={handleLogin}
+        notice={authNotice}
+        sessionError={sessionError}
+        onRetrySession={restoreSession}
+        onCancel={!authRequired ? () => setShowLoginView(false) : undefined}
+      />
+    );
+  }
+
+  if (authenticated && !permissions.canViewDashboard) {
+    return (
+      <div className="login-shell">
+        <div className="login-card panel">
+          <div className="state-box">
+            <ShieldAlert size={32} style={{ color: 'var(--danger)' }} aria-hidden="true" />
+            <h1 className="state-title">Dashboard Access Denied (403)</h1>
+            <p className="state-text">
+              Your account role (<strong>{user?.role || 'device'}</strong>) is scoped exclusively to telemetry ingestion and cannot access dashboard views.
+            </p>
+            <button type="button" className="btn btn-primary btn-sm" onClick={handleLogout}>
+              Sign Out
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const pageAllowed = canAccess(activePage);
+
   return (
     <Layout
       activePage={activePage}
-      onNavigate={setActivePage}
+      onNavigate={handleNavigate}
       health={health}
       socketStatus={socketStatus}
       openAlertCount={openAlertsCount}
       onRefresh={handleGlobalRefresh}
       isRefreshing={isRefreshing}
+      user={user}
+      authenticated={authenticated}
+      permissions={permissions}
+      onLogout={handleLogout}
+      onShowLogin={!authenticated ? () => setShowLoginView(true) : undefined}
     >
+      {forbiddenMessage && (
+        <div style={{ marginBottom: 16 }}>
+          <ErrorBanner message={forbiddenMessage} />
+          <div style={{ marginTop: 6, textAlign: 'right' }}>
+            <button type="button" className="btn btn-ghost btn-xs" onClick={clearForbidden}>
+              Dismiss permission notice
+            </button>
+          </div>
+        </div>
+      )}
+
       {liveAlertToast && (
         <div className="live-toast" role="status">
           <div className="live-toast-content">
@@ -238,8 +445,8 @@ export default function App() {
               type="button"
               className="btn btn-ghost btn-xs"
               onClick={() => {
-                setActivePage('alerts');
-                setLiveAlertToast(null);
+                handleNavigate('alerts');
+                setDashboardSession((prev) => ({ ...prev, liveAlertToast: null }));
               }}
             >
               View Alerts
@@ -247,7 +454,7 @@ export default function App() {
             <button
               type="button"
               className="btn btn-ghost btn-xs"
-              onClick={() => setLiveAlertToast(null)}
+              onClick={() => setDashboardSession((prev) => ({ ...prev, liveAlertToast: null }))}
               aria-label="Dismiss notification"
             >
               <X size={14} />
@@ -259,57 +466,99 @@ export default function App() {
       <ErrorBoundary
         resetKey={activePage}
         onRetry={() => setRefreshSignal((s) => s + 1)}
-        onReturnHome={() => setActivePage('dashboard')}
+        onReturnHome={() => handleNavigate('dashboard')}
       >
-        {activePage === 'dashboard' && (
-          <DashboardPage
-            health={health}
-            socketStatus={socketStatus}
-            loading={loading}
-            error={error}
-            rules={rules}
-            telemetryRecords={telemetryRecords}
-            totalDevices={totalDevices}
-            alerts={alerts}
-            totalAlerts={totalAlerts}
-            openAlertsCount={openAlertsCount}
-            onRetry={() => loadDashboardData()}
-            onNavigate={setActivePage}
-          />
-        )}
-
-        {activePage === 'telemetry' && (
-          <TelemetryPage
-            liveTelemetryEvent={liveTelemetryEvent}
-            refreshSignal={refreshSignal}
-          />
-        )}
-
-        {activePage === 'rules' && (
-          <ErrorBoundary
-            fallbackTitle="Unable to load Visual Rule Builder"
-            resetKey={refreshSignal}
-            onRetry={() => setRefreshSignal((s) => s + 1)}
-            onReturnHome={() => setActivePage('dashboard')}
-          >
-            <Suspense fallback={<LoadingState message="Loading visual rule builder..." />}>
-              <RulesPage
-                liveRuleEvent={liveRuleEvent}
-                refreshSignal={refreshSignal}
-                onRulesMutated={() => loadDashboardData({ silent: true })}
+        {!pageAllowed ? (
+          <section className="panel" role="alert">
+            <div className="state-box">
+              <ShieldAlert size={32} style={{ color: 'var(--danger)' }} aria-hidden="true" />
+              <h2 className="state-title">Access Forbidden (403)</h2>
+              <p className="state-text">
+                Your current role (<strong>{permissions.role}</strong>) does not have permission to view this section.
+              </p>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => handleNavigate('dashboard')}
+              >
+                Return to Overview
+              </button>
+            </div>
+          </section>
+        ) : (
+          <>
+            {activePage === 'dashboard' && (
+              <DashboardPage
+                health={health}
+                socketStatus={socketStatus}
+                loading={loading}
+                error={error}
+                rules={rules}
+                telemetryRecords={telemetryRecords}
+                totalDevices={totalDevices}
+                alerts={alerts}
+                totalAlerts={totalAlerts}
+                openAlertsCount={openAlertsCount}
+                onRetry={() => loadDashboardData()}
+                onNavigate={handleNavigate}
               />
-            </Suspense>
-          </ErrorBoundary>
-        )}
+            )}
 
-        {activePage === 'alerts' && (
-          <AlertsPage
-            liveAlertEvent={liveAlertEvent}
-            refreshSignal={refreshSignal}
-            onAlertsMutated={() => loadDashboardData({ silent: true })}
-          />
+            {activePage === 'telemetry' && (
+              <TelemetryPage
+                key={sessionEpoch}
+                liveTelemetryEvent={liveTelemetryEvent}
+                refreshSignal={refreshSignal}
+              />
+            )}
+
+            {activePage === 'rules' && (
+              <ErrorBoundary
+                fallbackTitle="Unable to load Visual Rule Builder"
+                resetKey={`${sessionEpoch}-${refreshSignal}`}
+                onRetry={() => setRefreshSignal((s) => s + 1)}
+                onReturnHome={() => handleNavigate('dashboard')}
+              >
+                <Suspense fallback={<LoadingState message="Loading visual rule builder..." />}>
+                  <RulesPage
+                    key={sessionEpoch}
+                    liveRuleEvent={liveRuleEvent}
+                    refreshSignal={refreshSignal}
+                    onRulesMutated={() => loadDashboardData({ silent: true })}
+                    permissions={permissions}
+                  />
+                </Suspense>
+              </ErrorBoundary>
+            )}
+
+            {activePage === 'alerts' && (
+              <AlertsPage
+                key={sessionEpoch}
+                liveAlertEvent={liveAlertEvent}
+                refreshSignal={refreshSignal}
+                onAlertsMutated={() => loadDashboardData({ silent: true })}
+                permissions={permissions}
+              />
+            )}
+
+            {activePage === 'users' && (
+              <UsersPage key={sessionEpoch} currentUser={user} refreshSignal={refreshSignal} />
+            )}
+
+            {activePage === 'device-keys' && (
+              <DeviceKeysPage key={sessionEpoch} refreshSignal={refreshSignal} />
+            )}
+          </>
         )}
       </ErrorBoundary>
     </Layout>
+  );
+}
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <AppShell />
+    </AuthProvider>
   );
 }

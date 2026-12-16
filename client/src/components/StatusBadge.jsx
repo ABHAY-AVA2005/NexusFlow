@@ -27,7 +27,14 @@ const TONE_MAP = {
   retrying: 'badge badge-warning',
   failed: 'badge badge-critical',
   skipped: 'badge badge-neutral',
-  pending: 'badge badge-info'
+  pending: 'badge badge-info',
+  // User roles & device keys
+  admin: 'badge badge-critical',
+  operator: 'badge badge-info',
+  viewer: 'badge badge-neutral',
+  device: 'badge badge-warning',
+  revoked: 'badge badge-critical',
+  expired: 'badge badge-warning'
 };
 
 export function StatusBadge({ value, label }) {

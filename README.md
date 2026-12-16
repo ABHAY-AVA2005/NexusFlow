@@ -98,49 +98,61 @@ NexusFlow/
 │   │   │   ├── db.js                      # Mongoose connection manager
 │   │   │   ├── env.js                     # Environment variable loader
 │   │   │   └── initDb.js                  # Time-Series collection & index initialization
-│   │   ├── controllers/                   # health, telemetry, rule, alert controllers
-│   │   ├── middleware/                    # errorHandler, security, validateTelemetry, validateBulkTelemetry
-│   │   ├── models/                        # Telemetry, Rule, Alert, NotificationLog schemas
-│   │   ├── routes/                        # /health, /api/telemetry, /api/rules, /api/alerts
-│   │   ├── services/                      # telemetryStream, telemetryBatcher, liveRuleRegistry,
+│   │   ├── controllers/                   # health, auth, user, deviceKey, telemetry, rule, alert controllers
+│   │   ├── middleware/                    # errorHandler, security (JWT/RBAC/deviceKey), validateTelemetry
+│   │   ├── models/                        # Telemetry, Rule, Alert, NotificationLog, User, DeviceKey schemas
+│   │   ├── routes/                        # /health, /api/auth, /api/users, /api/device-keys, /api/telemetry, /api/rules, /api/alerts
+│   │   ├── services/                      # auth, telemetryStream, telemetryBatcher, liveRuleRegistry,
 │   │   │                                  # ruleHydration, alert, webhookNotifier, smsNotifier,
 │   │   │                                  # notificationLog, socketManager
 │   │   └── validators/
 │   │       └── telemetryValidator.js      # Pure telemetry & batch payload validators
-│   └── tests/                             # 15 automated backend test suites
+│   └── tests/                             # 16 automated backend test suites
 └── client/
     ├── index.html
     ├── package.json
     ├── vite.config.js
     ├── .env.example
     └── src/
-        ├── App.jsx                        # Shell, Socket.IO integration, ErrorBoundary, lazy RulesPage
+        ├── App.jsx                        # AuthProvider shell, protected views, Socket.IO integration, ErrorBoundary
         ├── main.jsx
         ├── index.css
-        ├── config/env.js                  # VITE_API_BASE_URL, VITE_SOCKET_URL & VITE_API_KEY
-        ├── hooks/useSocket.js             # Socket.IO hook (telemetry, alerts, rules)
+        ├── config/env.js                  # VITE_API_BASE_URL & VITE_SOCKET_URL
+        ├── context/
+        │   ├── AuthContext.jsx            # Centralized session restoration, login/logout & RBAC context
+        │   └── AuthContext.test.jsx       # Vitest tests for AuthContext race conditions & defaults
+        ├── hooks/
+        │   ├── useSocket.js               # Cookie-authenticated Socket.IO hook (telemetry, alerts, rules)
+        │   └── useSocket.test.js          # Vitest tests for Socket.IO Unauthorized & reconnect bounds
         ├── services/
-        │   ├── api.js                     # Fetch API wrapper with AbortController timeouts
+        │   ├── api.js                     # Fetch API wrapper (credentials: 'include', 401/403 handling)
         │   └── api.test.js                # Vitest unit tests for API client
         ├── utils/
+        │   ├── dashboardSession.js        # Session-scoped dashboard cleanup & auth transition helpers
+        │   ├── dashboardSession.test.js   # Vitest unit tests for dashboard session cleanup
         │   ├── formatters.js              # Date and numeric formatting helpers
         │   ├── formatters.test.js         # Vitest unit tests for formatters
+        │   ├── permissions.js             # Role-based UI permission & route access helpers
+        │   ├── permissions.test.js        # Vitest unit tests for RBAC permissions
         │   ├── ruleGraph.js               # Visual graph validator & React Flow <-> backend mapper
         │   └── ruleGraph.test.js          # Vitest unit tests for ruleGraph utilities
         ├── components/
-        │   ├── components.test.jsx        # Vitest component rendering tests
+        │   ├── components.test.jsx        # Vitest component & RBAC rendering tests
         │   ├── ErrorBoundary.jsx          # React error & lazy-chunk fallback boundary
-        │   ├── Layout.jsx                 # Sidebar navigation, topbar & live status indicators
+        │   ├── Layout.jsx                 # Role-aware navigation, topbar user controls & live status indicators
         │   ├── Pagination.jsx
         │   ├── StatCard.jsx
         │   ├── StateNotice.jsx            # LoadingState, EmptyState, ErrorBanner
         │   ├── StatusBadge.jsx
         │   └── rules/                     # RuleFlowCanvas, RuleFlowNode, NodePalette, NodeConfigPanel
         └── pages/
+            ├── LoginPage.jsx              # Email/username + password sign-in form
             ├── DashboardPage.jsx          # Overview KPIs, recent telemetry, recent alerts, rules table
             ├── TelemetryPage.jsx          # Filterable historical & live telemetry explorer
-            ├── RulesPage.jsx              # Lazy-loaded React Flow Visual Rule Builder
-            └── AlertsPage.jsx             # Alert history, details modal, delivery logs, ack/resolve
+            ├── RulesPage.jsx              # Lazy-loaded React Flow Visual Rule Builder (RBAC-aware)
+            ├── AlertsPage.jsx             # Alert history, details modal, delivery logs, ack/resolve (RBAC-aware)
+            ├── UsersPage.jsx              # Admin-only user account & role management
+            └── DeviceKeysPage.jsx         # Admin-only device-scoped API key provisioning & revocation
 ```
 
 ---
@@ -191,11 +203,20 @@ On startup, `server/src/config/initDb.js` automatically:
 | `PORT` | `5000` | HTTP and Socket.IO port |
 | `NODE_ENV` | `development` | `development`, `production`, or `test` |
 | `CLIENT_URL` | `http://localhost:3000` | Allowed CORS origin(s) for Express & Socket.IO (comma-separated supported) |
-| `API_KEY` | *(empty)* | Optional shared API key (`X-API-Key` / `Bearer` & Socket.IO auth); empty disables auth |
+| `API_KEY` | *(empty)* | Optional legacy shared API key (`X-API-Key` / `Bearer` + Socket.IO auth) |
+| `JWT_SECRET` | *(empty in dev; required >=32 chars in prod)* | HS256 JWT signing secret for user cookie/Bearer sessions |
+| `JWT_EXPIRES_IN_SECONDS` | `28800` | Session JWT lifetime in seconds (8 hours) |
+| `AUTH_COOKIE_NAME` | `nf_auth` | Name of the `HttpOnly` session cookie |
+| `COOKIE_SECURE` | `false` (`true` in `production`) | Sets `Secure` attribute on auth cookie |
+| `AUTH_REQUIRED` | `false` in dev unless `JWT_SECRET`/`API_KEY` set; forced `true` in `production` | Enforces user/device authentication on REST & Socket.IO |
+| `ADMIN_EMAIL` | *(empty)* | Optional initial admin email bootstrapped on startup if no active admin exists |
+| `ADMIN_USERNAME` | `admin` | Optional initial admin username for startup bootstrap |
+| `ADMIN_PASSWORD` | *(empty)* | Optional initial admin password (min 8 chars) for startup bootstrap |
 | `RATE_LIMIT_ENABLED` | `true` (`false` in `test`) | Enables bounded in-memory API rate limiting |
 | `RATE_LIMIT_WINDOW_MS` | `60000` | Rate limiter window duration in ms |
 | `RATE_LIMIT_MAX_REQUESTS` | `300` | Max requests per IP per window for `/api/rules` & `/api/alerts` |
 | `RATE_LIMIT_TELEMETRY_MAX` | `1000` | Max requests per IP per window for `/api/telemetry` |
+| `RATE_LIMIT_AUTH_MAX` | `20` | Max login attempts per IP per window for `POST /api/auth/login` |
 | `MONGODB_URI` | `mongodb://localhost:27017/nexusflow` | MongoDB connection URI |
 | `JSON_BODY_LIMIT` | `10mb` | Express JSON payload size limit |
 | `TELEMETRY_BULK_MAX_ITEMS` | `5000` | Max records accepted per `/api/telemetry/bulk` call |
@@ -214,7 +235,6 @@ On startup, `server/src/config/initDb.js` automatically:
 | :--- | :--- | :--- |
 | `VITE_API_BASE_URL` | `http://localhost:5000` | Backend REST base URL |
 | `VITE_SOCKET_URL` | `http://localhost:5000` | Backend Socket.IO server URL |
-| `VITE_API_KEY` | *(empty)* | Optional API key sent as `X-API-Key` and Socket.IO `auth.apiKey` when backend `API_KEY` is enabled |
 
 ---
 
@@ -223,6 +243,13 @@ On startup, `server/src/config/initDb.js` automatically:
 ### Health
 - `GET /` — Service metadata JSON.
 - `GET /health` — Returns HTTP `200` (`status: "OK"`) when MongoDB is connected, or HTTP `503` (`status: "ERROR"`) when disconnected.
+
+### Authentication, Users & Device-Scoped API Keys
+- `POST /api/auth/login` — Authenticates email/username + password, sets `HttpOnly` JWT cookie (`nf_auth`), and returns `{ user, token }` (rate-limited).
+- `POST /api/auth/logout` — Clears the `HttpOnly` auth cookie.
+- `GET /api/auth/me` — Restores current authentication status (`authenticated`, `authRequired`, `user`).
+- `GET /api/users` / `POST /api/users` / `PATCH /api/users/:id` — Admin-only user account and RBAC role (`admin`, `operator`, `viewer`) management.
+- `GET /api/device-keys` / `POST /api/device-keys` / `PATCH /api/device-keys/:keyId/revoke` / `DELETE /api/device-keys/:keyId` — Admin-only device-scoped ingestion API key management (`nf_dev_...` secret returned once at creation, SHA-256 hash stored).
 
 ### Telemetry
 - `POST /api/telemetry` — Validates (`deviceId`, `deviceType`, `location`, numeric `temperature`, `pressure`, `vibration`, optional `timestamp`), persists to MongoDB, and publishes to the central RxJS stream. Returns `201`.
@@ -273,19 +300,20 @@ The **Rules** page (`client/src/pages/RulesPage.jsx`) is lazy-loaded on demand v
 
 ## 11. Testing Instructions
 
-### Backend Tests (15 suites, requires MongoDB running)
+### Backend Tests (16 suites, requires MongoDB running)
 ```powershell
 cd d:\NexusFlow\server
 npm.cmd test
 ```
 Additional targeted backend scripts:
+- `npm.cmd run test:auth` — Authentication, RBAC (`admin`, `operator`, `viewer`, `device`), device-scoped API keys, and production JWT enforcement tests.
 - `npm.cmd run test:rules` — Rule CRUD, startup hydration, and Socket.IO rule event tests.
 - `npm.cmd run test:security` — Security headers, rate limiting, API key auth, SSRF blocking, and input validation tests.
 - `npm.cmd run test:e2e` — Real `server.js` child-process E2E lifecycle and restart hydration test.
 - `npm.cmd run test:phase1` / `test:phase2` / `test:phase3` / `test:rest` / `test:hydration`
 - `npm.cmd run benchmark` — Runs `scripts/loadTest.js` bulk telemetry throughput benchmark (direct and `--mode=buffered`).
 
-### Frontend Tests & Production Build (4 test files, 22 tests)
+### Frontend Tests & Production Build (8 test files, 48 tests)
 ```powershell
 cd d:\NexusFlow\client
 npm.cmd test
@@ -309,12 +337,11 @@ npm.cmd run build
 ## 13. Known Limitations & Future Enhancements
 
 - **Known Limitations**:
-  - Authentication uses an optional shared `API_KEY` (`X-API-Key` / `Bearer`) rather than multi-user accounts or role-based access control (RBAC / JWT); `API_KEY` is empty by default for local development.
   - In-memory rate limiting (`server/src/middleware/security.js`) and Socket.IO broadcasts operate per-process (multi-instance horizontal scaling would require a shared Redis store and Socket.IO Redis adapter).
   - `MockSmsProvider` records formatted/masked SMS entries in memory and `NotificationLog` rather than connecting to an external carrier gateway.
   - `nodemon` (backend dev-only dependency) carries two moderate transitive `minimatch` advisories (`npm audit --omit=dev` has 0 production vulnerabilities on both `server` and `client`).
 - **Future Enhancements**:
-  - Multi-user JWT/RBAC authentication and Redis-backed distributed rate limiting / Socket.IO adapter.
+  - Redis-backed distributed rate limiting / Socket.IO adapter and Express `trust proxy` / Socket.IO event rate-limiting hardening.
   - Temporal/windowed RxJS operators (`bufferTime`, `windowTime`, rolling averages) in `nodeOperators.js`.
   - Production SMS provider adapter (e.g., Twilio) alongside `MockSmsProvider`.
   - Automated Playwright E2E regression suite and Docker Compose deployment configuration.

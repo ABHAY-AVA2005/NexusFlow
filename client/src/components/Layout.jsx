@@ -3,9 +3,13 @@ import {
   Activity,
   Bell,
   GitBranch,
+  KeyRound,
   LayoutDashboard,
+  LogIn,
+  LogOut,
   Menu,
   RefreshCw,
+  Users,
   Wifi,
   WifiOff,
   X
@@ -13,10 +17,12 @@ import {
 import { StatusBadge } from './StatusBadge';
 
 const NAV_ITEMS = [
-  { id: 'dashboard', label: 'Overview', icon: LayoutDashboard },
-  { id: 'telemetry', label: 'Telemetry', icon: Activity },
-  { id: 'rules', label: 'Rules', icon: GitBranch },
-  { id: 'alerts', label: 'Alerts', icon: Bell }
+  { id: 'dashboard', label: 'Overview', icon: LayoutDashboard, perm: 'canViewDashboard' },
+  { id: 'telemetry', label: 'Telemetry', icon: Activity, perm: 'canReadTelemetry' },
+  { id: 'rules', label: 'Rules', icon: GitBranch, perm: 'canReadRules' },
+  { id: 'alerts', label: 'Alerts', icon: Bell, perm: 'canReadAlerts' },
+  { id: 'users', label: 'Users', icon: Users, perm: 'canManageUsers' },
+  { id: 'device-keys', label: 'Device Keys', icon: KeyRound, perm: 'canManageDeviceKeys' }
 ];
 
 export function Layout({
@@ -27,9 +33,21 @@ export function Layout({
   openAlertCount,
   onRefresh,
   isRefreshing,
+  user = null,
+  authenticated = false,
+  permissions = null,
+  onLogout,
+  onShowLogin,
   children
 }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  const visibleNavItems = NAV_ITEMS.filter((item) => {
+    if (!permissions) {
+      return !['users', 'device-keys'].includes(item.id);
+    }
+    return Boolean(permissions[item.perm]);
+  });
 
   const handleNavClick = (pageId) => {
     onNavigate(pageId);
@@ -44,7 +62,9 @@ export function Layout({
         ? 'ERROR'
         : 'OFFLINE';
 
-  const currentNav = NAV_ITEMS.find((item) => item.id === activePage) || NAV_ITEMS[0];
+  const currentNav = visibleNavItems.find((item) => item.id === activePage) ||
+    NAV_ITEMS.find((item) => item.id === activePage) ||
+    NAV_ITEMS[0];
 
   return (
     <div className="app-shell">
@@ -74,7 +94,7 @@ export function Layout({
         </div>
 
         <nav className="sidebar-nav" aria-label="Primary Navigation">
-          {NAV_ITEMS.map((item) => {
+          {visibleNavItems.map((item) => {
             const Icon = item.icon;
             const isActive = activePage === item.id;
             return (
@@ -95,6 +115,16 @@ export function Layout({
         </nav>
 
         <div className="sidebar-footer">
+          {authenticated && user ? (
+            <div className="sidebar-user-box">
+              <div className="sidebar-status-row">
+                <span className="sidebar-user-name">{user.username}</span>
+                <StatusBadge value={user.role} />
+              </div>
+              <div className="sidebar-user-email">{user.email}</div>
+            </div>
+          ) : null}
+
           <div className="sidebar-status-row">
             <span>API Server</span>
             <StatusBadge value={backendStatus} />
@@ -147,6 +177,34 @@ export function Layout({
               <RefreshCw size={14} />
               {isRefreshing ? 'Refreshing...' : 'Refresh'}
             </button>
+
+            {authenticated && user ? (
+              <div className="user-pill">
+                <span>{user.username}</span>
+                <StatusBadge value={user.role} />
+                {typeof onLogout === 'function' && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-xs"
+                    onClick={onLogout}
+                    title="Sign out"
+                    aria-label="Sign out"
+                  >
+                    <LogOut size={14} />
+                    Logout
+                  </button>
+                )}
+              </div>
+            ) : typeof onShowLogin === 'function' ? (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={onShowLogin}
+              >
+                <LogIn size={14} />
+                Sign In
+              </button>
+            ) : null}
           </div>
         </header>
 
