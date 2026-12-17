@@ -920,3 +920,37 @@ The following tasks remain pending and will proceed once the compiler contract i
 
 ### Remaining Phase 1 / Production Items
 - Express `trust proxy` configuration, `CLIENT_URL`/`MONGODB_URI` production env validation, Socket.IO per-socket rate limiting, alert cooldown/duplicate suppression, multi-action fan-out deduplication/execution counting, frontend-backend rule validation parity, runtime rule error DB sync, and Docker/Compose/Nginx deployment configurations remain scheduled for upcoming Phase 1 checkpoints.
+
+---
+
+## Phase 1 Checkpoint 3 — Admin UX Improvements & Interactive Frontend Testing (17 December 2026)
+
+| Metadata | Details |
+| :--- | :--- |
+| **Activity** | Checkpoint 3 (Admin Password Reset UI, Device Key Clipboard Fallback & Interactive RTL/jsdom Tests) |
+| **Branch** | `kajal-backend` |
+| **Base Commit** | `5a5c936` |
+| **Status** | Completed & Verified |
+
+### Completed Work
+1. **Admin Password Reset UI (`client/src/pages/UsersPage.jsx`)**:
+   - Reused existing backend `PATCH /api/users/:id` (`user.controller.js`) password update support (scrypt hashing, admin-only RBAC).
+   - Added a **"Reset Password"** action per user row opening a **Reset User Password** modal dialog with new password + confirmation inputs (`autoComplete="new-password"`).
+   - Added client-side validation requiring non-empty matching passwords (`8–128` characters), clear success/error feedback banners, and immediate clearing of transient form state on close/cancel/submit/unmount (never persisted to browser storage or logged).
+   - Added in-component RBAC guard rendering `Access Forbidden (403)` without triggering `/api/users` calls if mounted without admin permissions.
+2. **Device API Key Clipboard Error Handling (`client/src/pages/DeviceKeysPage.jsx`, `client/src/index.css`)**:
+   - Replaced bare `copied` toggle with explicit `copyState` feedback (`status` success banner on copy, descriptive error alerts for `NotAllowedError`/permission denial vs. unavailable `navigator.clipboard`).
+   - Added read-only selectable key input (`secretInputRef`), automatic text selection on copy failure, and an explicit **Select Key** manual-copy fallback while preserving one-time memory-only secret visibility and dismiss/unmount cleanup.
+   - Added in-component RBAC guard rendering `Access Forbidden (403)` for non-admin sessions without invoking `/api/device-keys`.
+3. **Interactive Frontend Testing (`client/package.json`, `client/src/App.dom.test.jsx`, `client/src/pages/adminPages.dom.test.jsx`)**:
+   - Installed devDependencies `@testing-library/react`, `@testing-library/jest-dom`, `@testing-library/user-event`, and `jsdom`.
+   - Added 11 interactive DOM tests across 2 new `jsdom` suites covering full authentication lifecycles (`GET /api/auth/me` restore, login success/error, logout, 401 expiry), RBAC views/restrictions (`admin`, `operator`, `viewer`, `device`), password reset validation/success/failure, device key creation/one-time reveal/dismiss/clipboard success & failures, stale async `/api/auth/me` race on logout, cross-user dashboard data cleanup, and transient Socket.IO `Unauthorized` handling.
+
+### Verification Commands & Results
+- **Frontend Tests (`cd client; npm.cmd test`)**: **10 test files, 59 tests passed, 0 failed**.
+- **Frontend Production Build (`cd client; npm.cmd run build`)**: **Passed** (`1706` modules transformed, zero `VITE_API_KEY`, `X-API-Key`, `localStorage`, or `sessionStorage` secret leaks in `dist/` or `src/`).
+- **Backend Tests (`cd server; npm.cmd test`)**: **16 suites, 804 assertions passed, 0 failed**.
+
+### Known Limitations & Remaining Tasks
+- Full real-browser Playwright E2E tests (Phase 3 P2) and ESLint/Prettier config (Phase 3 P2) are not yet added.
+- Phase 1 remaining P0 infrastructure/engine hardening (`trust proxy`, full production env validation, Socket.IO event rate limiting, alert cooldown/duplicate suppression, multi-action fan-out deduplication/execution counting, rule validation parity, runtime rule error DB sync, Docker/Compose/Nginx) remains pending for upcoming checkpoints.

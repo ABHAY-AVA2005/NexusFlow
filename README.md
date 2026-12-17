@@ -37,7 +37,7 @@ Industrial and IoT environments generate continuous streams of sensor measuremen
 - **UI Library & Bundler**: React `^19.1.0`, React DOM `^19.1.0`, Vite `^6.3.5`
 - **Visual Graph Editor**: `@xyflow/react ^13.1.0` (lazy-loaded via `React.lazy` & `Suspense`)
 - **Real-Time Client**: `socket.io-client ^4.8.4`
-- **Icons & Testing**: `lucide-react ^0.511.0`, Vitest
+- **Icons & Testing**: `lucide-react ^0.511.0`, Vitest, React Testing Library (`@testing-library/react`), `jsdom`, `@testing-library/user-event`
 
 ---
 
@@ -115,6 +115,7 @@ NexusFlow/
     ├── .env.example
     └── src/
         ├── App.jsx                        # AuthProvider shell, protected views, Socket.IO integration, ErrorBoundary
+        ├── App.dom.test.jsx               # Interactive RTL DOM tests (auth, RBAC, 401/logout cleanup, Socket.IO)
         ├── main.jsx
         ├── index.css
         ├── config/env.js                  # VITE_API_BASE_URL & VITE_SOCKET_URL
@@ -151,8 +152,9 @@ NexusFlow/
             ├── TelemetryPage.jsx          # Filterable historical & live telemetry explorer
             ├── RulesPage.jsx              # Lazy-loaded React Flow Visual Rule Builder (RBAC-aware)
             ├── AlertsPage.jsx             # Alert history, details modal, delivery logs, ack/resolve (RBAC-aware)
-            ├── UsersPage.jsx              # Admin-only user account & role management
-            └── DeviceKeysPage.jsx         # Admin-only device-scoped API key provisioning & revocation
+            ├── UsersPage.jsx              # Admin-only user creation, role/status controls & password reset modal
+            ├── DeviceKeysPage.jsx         # Admin-only device-scoped keys with one-time reveal & clipboard fallback
+            └── adminPages.dom.test.jsx    # Interactive RTL DOM tests for UsersPage password reset & DeviceKeysPage
 ```
 
 ---
@@ -313,7 +315,7 @@ Additional targeted backend scripts:
 - `npm.cmd run test:phase1` / `test:phase2` / `test:phase3` / `test:rest` / `test:hydration`
 - `npm.cmd run benchmark` — Runs `scripts/loadTest.js` bulk telemetry throughput benchmark (direct and `--mode=buffered`).
 
-### Frontend Tests & Production Build (8 test files, 48 tests)
+### Frontend Tests & Production Build (10 test files, 59 tests)
 ```powershell
 cd d:\NexusFlow\client
 npm.cmd test

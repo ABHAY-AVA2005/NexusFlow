@@ -1,5 +1,17 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Check, CheckCircle2, Copy, KeyRound, Plus, RefreshCw, ShieldOff, Trash2, X } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  Copy,
+  KeyRound,
+  Plus,
+  RefreshCw,
+  ShieldAlert,
+  ShieldOff,
+  Trash2,
+  X
+} from 'lucide-react';
 import {
   createDeviceKey,
   deleteDeviceKey,
@@ -8,6 +20,7 @@ import {
 } from '../services/api';
 import { StatusBadge } from '../components/StatusBadge';
 import { EmptyState, ErrorBanner, LoadingState } from '../components/StateNotice';
+import { useAuth } from '../context/AuthContext';
 import { formatDateTime } from '../utils/formatters';
 
 const INITIAL_FORM = {
@@ -18,9 +31,27 @@ const INITIAL_FORM = {
   expiresAt: ''
 };
 
-export function DeviceKeysPage({ refreshSignal = 0, initialKeys = null, initialSecret = null }) {
+const INITIAL_COPY_STATE = {
+  status: 'idle',
+  message: ''
+};
+
+export function DeviceKeysPage({
+  refreshSignal = 0,
+  initialKeys = null,
+  initialSecret = null,
+  permissions: propPermissions
+}) {
+  const { permissions: ctxPermissions, authenticated } = useAuth();
+  const canManageDeviceKeys =
+    propPermissions !== undefined
+      ? Boolean(propPermissions?.canManageDeviceKeys)
+      : authenticated
+        ? Boolean(ctxPermissions?.canManageDeviceKeys)
+        : Boolean(Array.isArray(initialKeys) || initialSecret !== null);
+
   const [keys, setKeys] = useState(() => (Array.isArray(initialKeys) ? initialKeys : []));
-  const [loading, setLoading] = useState(() => !Array.isArray(initialKeys));
+  const [loading, setLoading] = useState(() => (canManageDeviceKeys ? !Array.isArray(initialKeys) : false));
   const [error, setError] = useState('');
   const [actionError, setActionError] = useState('');
   const [notice, setNotice] = useState('');
@@ -32,15 +63,18 @@ export function DeviceKeysPage({ refreshSignal = 0, initialKeys = null, initialS
 
   // Held in memory only for one-time display immediately after key creation
   const [createdSecret, setCreatedSecret] = useState(initialSecret);
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState(INITIAL_COPY_STATE);
+  const secretInputRef = useRef(null);
 
   useEffect(() => {
     return () => {
       setCreatedSecret(null);
+      setCopyState(INITIAL_COPY_STATE);
     };
   }, []);
 
   const loadKeys = useCallback(async () => {
+    if (!canManageDeviceKeys) return;
     setLoading(true);
     setError('');
     try {
@@ -51,17 +85,29 @@ export function DeviceKeysPage({ refreshSignal = 0, initialKeys = null, initialS
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [canManageDeviceKeys]);
 
   useEffect(() => {
-    loadKeys();
-  }, [loadKeys, refreshSignal]);
+    if (canManageDeviceKeys) {
+      loadKeys();
+    }
+  }, [canManageDeviceKeys, loadKeys, refreshSignal]);
+
+  const selectSecretForManualCopy = () => {
+    try {
+      secretInputRef.current?.focus?.();
+      secretInputRef.current?.select?.();
+    } catch (_) {
+      // Selection is best-effort only
+    }
+  };
 
   const handleCreateKey = async (e) => {
     e.preventDefault();
+    if (!canManageDeviceKeys) return;
     setActionError('');
     setNotice('');
-    setCopied(false);
+    setCopyState(INITIAL_COPY_STATE);
 
     const name = form.name.trim();
     if (!name) {
@@ -102,14 +148,50 @@ export function DeviceKeysPage({ refreshSignal = 0, initialKeys = null, initialS
   };
 
   const handleCopySecret = async () => {
-    if (!createdSecret?.apiKey || !navigator?.clipboard?.writeText) return;
+    if (!createdSecret?.apiKey) return;
+
+    if (!navigator?.clipboard?.writeText) {
+      selectSecretForManualCopy();
+      setCopyState({
+        status: 'error',
+        message:
+          'Clipboard API is unavailable in this context. Use the selected key above and press Ctrl+C (or Cmd+C) to copy manually.'
+      });
+      return;
+    }
+
     try {
       await navigator.clipboard.writeText(createdSecret.apiKey);
-      setCopied(true);
-    } catch (_) {
-      setCopied(false);
+      setCopyState({
+        status: 'copied',
+        message: 'Device API key copied to clipboard. Store it securely before dismissing this notice.'
+      });
+    } catch (err) {
+      selectSecretForManualCopy();
+      const isDenied =
+        err?.name === 'NotAllowedError' || /denied|permission/i.test(String(err?.message || ''));
+      setCopyState({
+        status: 'error',
+        message: isDenied
+          ? 'Clipboard permission was denied. The key is selected above — press Ctrl+C (or Cmd+C) to copy it manually.'
+          : 'Unable to write to clipboard automatically. The key is selected above — press Ctrl+C (or Cmd+C) to copy it manually.'
+      });
     }
   };
+
+  if (!canManageDeviceKeys) {
+    return (
+      <section className="panel" role="alert">
+        <div className="state-box">
+          <ShieldAlert size={32} style={{ color: 'var(--danger)' }} aria-hidden="true" />
+          <h2 className="state-title">Access Forbidden (403)</h2>
+          <p className="state-text">
+            Admin privileges are required to view, provision, or revoke device API keys.
+          </p>
+        </div>
+      </section>
+    );
+  }
 
   const handleRevoke = async (keyId) => {
     setActionError('');
@@ -175,7 +257,7 @@ export function DeviceKeysPage({ refreshSignal = 0, initialKeys = null, initialS
               className="btn btn-ghost btn-xs"
               onClick={() => {
                 setCreatedSecret(null);
-                setCopied(false);
+                setCopyState(INITIAL_COPY_STATE);
               }}
               aria-label="Dismiss secret key"
             >
@@ -183,12 +265,41 @@ export function DeviceKeysPage({ refreshSignal = 0, initialKeys = null, initialS
             </button>
           </div>
           <div className="secret-reveal-value-row">
-            <code className="secret-reveal-code">{createdSecret.apiKey}</code>
+            <input
+              ref={secretInputRef}
+              type="text"
+              readOnly
+              value={createdSecret.apiKey}
+              onFocus={(e) => e.target.select()}
+              className="secret-reveal-code"
+              aria-label="Generated Device API Key"
+            />
             <button type="button" className="btn btn-secondary btn-xs" onClick={handleCopySecret}>
-              {copied ? <Check size={13} /> : <Copy size={13} />}
-              {copied ? 'Copied' : 'Copy Key'}
+              {copyState.status === 'copied' ? <Check size={13} /> : <Copy size={13} />}
+              {copyState.status === 'copied' ? 'Copied' : 'Copy Key'}
             </button>
+            {copyState.status === 'error' && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={selectSecretForManualCopy}
+              >
+                Select Key
+              </button>
+            )}
           </div>
+          {copyState.status === 'copied' && (
+            <div className="secret-copy-feedback secret-copy-success" role="status">
+              <CheckCircle2 size={14} />
+              <span>{copyState.message}</span>
+            </div>
+          )}
+          {copyState.status === 'error' && (
+            <div className="secret-copy-feedback secret-copy-error" aria-live="assertive">
+              <AlertTriangle size={14} />
+              <span>{copyState.message}</span>
+            </div>
+          )}
         </div>
       )}
 
