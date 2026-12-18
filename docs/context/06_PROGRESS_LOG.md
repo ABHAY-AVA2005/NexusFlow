@@ -954,3 +954,40 @@ The following tasks remain pending and will proceed once the compiler contract i
 ### Known Limitations & Remaining Tasks
 - Full real-browser Playwright E2E tests (Phase 3 P2) and ESLint/Prettier config (Phase 3 P2) are not yet added.
 - Phase 1 remaining P0 infrastructure/engine hardening (`trust proxy`, full production env validation, Socket.IO event rate limiting, alert cooldown/duplicate suppression, multi-action fan-out deduplication/execution counting, rule validation parity, runtime rule error DB sync, Docker/Compose/Nginx) remains pending for upcoming checkpoints.
+
+---
+
+## Phase 1 Checkpoint 4 — Backend Security & Reliability Hardening (18 December 2026)
+
+| Metadata | Details |
+| :--- | :--- |
+| **Activity** | Checkpoint 4 (Env Validation, Express Trust Proxy, Socket.IO Rate Limiting, Alert Cooldowns, Fan-Out Dedup, Validation Parity, Runtime Error DB Sync) |
+| **Branch** | `kajal-backend` |
+| **Base Commit** | `62d6610` |
+| **Status** | Completed & Verified |
+
+### Completed Work
+1. **Production Environment Validation (`server/src/config/env.js`, `server/.env.example`)**:
+   - Expanded `validateProductionEnv()` to enforce strong non-placeholder `JWT_SECRET` (`>= 32` chars, entropy & placeholder checks), valid `MONGODB_URI`, valid non-wildcard `CLIENT_URL`, forbidden `AUTH_REQUIRED=false`, forbidden `ALERT_WEBHOOK_ALLOW_PRIVATE=true`, forbidden `COOKIE_SECURE=false` for HTTPS origins, strong optional `API_KEY`, non-default `ADMIN_PASSWORD`, and valid `TRUST_PROXY` without exposing secret values in startup error messages.
+2. **Express Trust Proxy Hardening (`server/src/config/env.js`, `server/server.js`, `server/src/middleware/security.js`)**:
+   - Added `resolveTrustProxy()` rejecting blanket `true`/`*` while supporting `false`, non-negative hop counts (`1`, `2`), Express named presets (`loopback`, `linklocal`, `uniquelocal`), and valid proxy IP/CIDR lists.
+   - Configured `app.set('trust proxy', config.trustProxy)` and restricted `x-forwarded-proto` HTTPS detection inside `securityHeaders` strictly to enabled proxy configs.
+3. **Socket.IO Event Rate Limiting (`server/src/services/socketManager.js`)**:
+   - Added `createSocketRateLimiter()` enforcing bounded fixed-window limits per socket (`SOCKET_RATE_LIMIT_MAX_EVENTS`) and per client identity/IP across reconnects (`SOCKET_RATE_LIMIT_CLIENT_MAX_EVENTS`), returning structured `RATE_LIMITED` errors on `telemetry:send` and blocking flooding on arbitrary inbound socket events.
+4. **Alert Cooldown & Duplicate Suppression (`server/src/services/alert.service.js`, `server/src/models/rule.model.js`)**:
+   - Added configurable cooldown suppression (`ALERT_COOLDOWN_MS`, per-rule `rule.cooldownMs`, per-action `config.cooldownMs`) keyed by `(graphId, deviceId, triggeredField)` with atomic synchronous reservation, DB error rollback, strict severity escalation bypass (`info < warning < critical`), and cleanup on deactivation/deletion.
+5. **Multi-Action Fan-Out Deduplication & Accurate Execution Counting (`server/src/compiler/graphCompiler.js`, `server/src/services/liveRuleRegistry.service.js`)**:
+   - Applied `share()` on multi-outgoing compiler nodes and scoped registry telemetry input, plus bounded per-evaluation deduplication (`seenExecKeys`, `seenAlertKeys`) in `liveRuleRegistry.service.js` so multi-branch fan-out rules increment `executionCount` and `alertCount` (and invoke `onAlert`) once per telemetry record.
+6. **Authoritative Rule Validation Parity (`server/src/compiler/graphCompiler.js`, `server/src/compiler/nodeOperators.js`, `server/src/models/rule.model.js`, `client/src/utils/ruleGraph.js`)**:
+   - Added `validateRuleDefinition()` in `graphCompiler.js` enforcing source/action requirements, no orphan nodes, no incoming edges on `source`, no self-loops/duplicate edges, strict node configs (`field`, numeric parameters, `severity`, `cooldownMs`), and `graphId` whitespace rejection in `ruleSchema`.
+7. **Runtime Rule Error DB Synchronization (`server/src/services/alert.service.js`, `server/src/models/rule.model.js`, `server/src/controllers/rule.controller.js`)**:
+   - Added `lastError` and `lastErrorAt` on `Rule`, synced unhandled RxJS pipeline errors in `syncRuleRuntimeError()` (`active: false`, sanitized `lastError`, `lastErrorAt`, `rule:status` `'error'` Socket.IO broadcast) without mutating startup hydration behavior or overwriting synchronous replacements, and cleared error fields on clean update/activation/deactivation.
+
+### Verification Commands & Results
+- **Backend P0 Hardening Suite (`cd server; npm.cmd run test:p0`)**: **52 assertions passed, 0 failed**.
+- **Full Backend Regression (`cd server; npm.cmd test`)**: **17 suites, 856 assertions passed, 0 failed**.
+- **Frontend Tests (`cd client; npm.cmd test`)**: **10 test files, 60 tests passed, 0 failed**.
+- **Frontend Production Build (`cd client; npm.cmd run build`)**: **Passed**.
+
+### Remaining Phase 1 / Production Items
+- Production Dockerfiles (`server/Dockerfile`, `client/Dockerfile`), Docker Compose (`docker-compose.yml`), and Nginx reverse-proxy configuration (`nginx.conf`, with `TRUST_PROXY=1` documentation) remain for Checkpoint 5 before moving to Phase 2 (P1 Reliability).

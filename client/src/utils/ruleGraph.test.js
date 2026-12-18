@@ -292,4 +292,17 @@ describe('ruleGraph validation and mapping utilities', () => {
     expect(flow.edges[0].id).toBe('edge-src-1-flt-1-0');
     expect(flow.edges[0].type).toBe('smoothstep');
   });
+
+  it('rejects null numeric configs and negative cooldownMs for backend parity', () => {
+    expect(validateNodeConfig('m1', 'math', { field: 'temperature', factor: null })).toContain(
+      'Factor must be a finite number.'
+    );
+    expect(validateNodeConfig('a1', 'action', { field: 'temperature', threshold: null })).toContain(
+      'Threshold must be a finite number.'
+    );
+    expect(validateNodeConfig('a1', 'action', { field: 'temperature', cooldownMs: -10 })).toContain(
+      'Cooldown must be a non-negative finite number.'
+    );
+    expect(validateNodeConfig('a1', 'action', { field: 'temperature', cooldownMs: 5000 })).toEqual([]);
+  });
 });

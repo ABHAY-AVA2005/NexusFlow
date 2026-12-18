@@ -89,15 +89,29 @@ function getNodeOperator(node) {
       ? undefined
       : parseFiniteConfigNumber(config.threshold, `Node ${node.id} requires a finite action threshold.`);
 
+    const severity = config.severity === undefined || config.severity === ''
+      ? 'warning'
+      : String(config.severity).trim();
+    if (!ALLOWED_SEVERITIES.has(severity)) {
+      throw new Error(`Node ${node.id} action severity must be one of: info, warning, critical.`);
+    }
+
+    const cooldownMs = config.cooldownMs === undefined
+      ? undefined
+      : parseFiniteConfigNumber(config.cooldownMs, `Node ${node.id} requires a non-negative finite cooldownMs.`);
+    if (cooldownMs !== undefined && cooldownMs < 0) {
+      throw new Error(`Node ${node.id} requires a non-negative finite cooldownMs.`);
+    }
+
     return map((input) => {
       const value = getNumericValue(input, field);
       const alert = threshold === undefined || value >= threshold;
-      const severity = ALLOWED_SEVERITIES.has(config.severity) ? config.severity : 'warning';
 
       return {
         ...input,
         alert,
         ...(alert && threshold !== undefined ? { threshold } : {}),
+        ...(alert && cooldownMs !== undefined ? { cooldownMs } : {}),
         ...(alert ? {
           message: config.message || (threshold === undefined ? 'Action triggered' : 'Threshold exceeded'),
           severity,

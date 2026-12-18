@@ -32,6 +32,7 @@ const { flushPendingAlerts } = require('./src/services/alert.service');
 // Initialize Express application
 const app = express();
 app.disable('x-powered-by');
+app.set('trust proxy', config.trustProxy);
 
 // ==========================================
 // Middleware Configuration

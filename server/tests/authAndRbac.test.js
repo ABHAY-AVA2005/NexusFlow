@@ -618,9 +618,11 @@ async function runTests() {
 
     const validProdRes = config.validateProductionEnv({
       NODE_ENV: 'production',
-      JWT_SECRET: 'a-strong-production-secret-at-least-32-bytes'
+      JWT_SECRET: 'a-strong-production-secret-at-least-32-bytes',
+      MONGODB_URI: 'mongodb://mongo.internal:27017/nexusflow',
+      CLIENT_URL: 'https://nexusflow.example.com'
     });
-    assert(validProdRes.valid === true, 'validateProductionEnv accepts >= 32 character JWT_SECRET in production');
+    assert(validProdRes.valid === true, 'validateProductionEnv accepts valid production configuration');
 
     assert(
       config.resolveAuthRequired({ NODE_ENV: 'production', AUTH_REQUIRED: 'false' }) === true,

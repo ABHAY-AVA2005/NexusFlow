@@ -102,6 +102,9 @@ export function sanitizeNodeConfig(type, rawConfig = {}) {
     if (cfg.threshold !== undefined && cfg.threshold !== '' && cfg.threshold !== null) {
       sanitized.threshold = Number(cfg.threshold);
     }
+    if (cfg.cooldownMs !== undefined && cfg.cooldownMs !== '' && cfg.cooldownMs !== null) {
+      sanitized.cooldownMs = Number(cfg.cooldownMs);
+    }
     if (typeof cfg.message === 'string' && cfg.message.trim()) {
       sanitized.message = cfg.message.trim();
     }
@@ -124,7 +127,7 @@ export function validateNodeConfig(nodeId, type, config = {}) {
   }
 
   if (type === 'source') {
-    if (cfg.field !== undefined && typeof cfg.field !== 'string') {
+    if (cfg.field !== undefined && cfg.field !== null && typeof cfg.field !== 'string') {
       errors.push('Source field must be a string.');
     }
     return errors;
@@ -135,7 +138,9 @@ export function validateNodeConfig(nodeId, type, config = {}) {
   }
 
   if (type === 'math') {
-    if (cfg.factor !== undefined && cfg.factor !== '' && cfg.factor !== null) {
+    if (cfg.factor === null) {
+      errors.push('Factor must be a finite number.');
+    } else if (cfg.factor !== undefined && cfg.factor !== '') {
       if (!isFiniteConfigNumber(cfg.factor)) {
         errors.push('Factor must be a finite number.');
       }
@@ -143,8 +148,8 @@ export function validateNodeConfig(nodeId, type, config = {}) {
   }
 
   if (type === 'filter') {
-    const hasMin = cfg.minimum !== undefined && cfg.minimum !== '' && cfg.minimum !== null;
-    const hasMax = cfg.maximum !== undefined && cfg.maximum !== '' && cfg.maximum !== null;
+    const hasMin = cfg.minimum !== undefined && cfg.minimum !== '';
+    const hasMax = cfg.maximum !== undefined && cfg.maximum !== '';
 
     if (hasMin && !isFiniteConfigNumber(cfg.minimum)) {
       errors.push('Minimum must be a finite number.');
@@ -160,13 +165,20 @@ export function validateNodeConfig(nodeId, type, config = {}) {
   }
 
   if (type === 'action') {
-    if (cfg.threshold !== undefined && cfg.threshold !== '' && cfg.threshold !== null) {
+    if (cfg.threshold === null) {
+      errors.push('Threshold must be a finite number.');
+    } else if (cfg.threshold !== undefined && cfg.threshold !== '') {
       if (!isFiniteConfigNumber(cfg.threshold)) {
         errors.push('Threshold must be a finite number.');
       }
     }
     if (cfg.severity !== undefined && cfg.severity !== '' && !ACTION_SEVERITIES.includes(cfg.severity)) {
       errors.push('Severity must be info, warning, or critical.');
+    }
+    if (cfg.cooldownMs !== undefined && cfg.cooldownMs !== '') {
+      if (!isFiniteConfigNumber(cfg.cooldownMs) || Number(cfg.cooldownMs) < 0) {
+        errors.push('Cooldown must be a non-negative finite number.');
+      }
     }
   }
 

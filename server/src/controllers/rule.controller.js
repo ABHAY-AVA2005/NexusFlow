@@ -15,8 +15,17 @@
 
 const Rule = require('../models/rule.model');
 const liveRuleRegistry = require('../services/liveRuleRegistry.service');
-const { createRuleLifecycleCallbacks } = require('../services/alert.service');
+const { createRuleLifecycleCallbacks, clearAlertCooldowns } = require('../services/alert.service');
 const { emitRuleStatus } = require('../services/socketManager');
+
+const parseOptionalCooldownMs = (rawValue) => {
+  if (rawValue === undefined) return { provided: false, value: undefined };
+  if (rawValue === null || rawValue === '') return { provided: true, value: null };
+  if (typeof rawValue !== 'number' || !Number.isFinite(rawValue) || rawValue < 0) {
+    return { provided: true, error: 'cooldownMs must be null or a non-negative finite number.' };
+  }
+  return { provided: true, value: rawValue };
+};
 
 /**
  * Creates a new visual rule in MongoDB.
@@ -80,6 +89,14 @@ const createRule = async (req, res, next) => {
       });
     }
 
+    const cooldownParsed = parseOptionalCooldownMs(payload.cooldownMs);
+    if (cooldownParsed.error) {
+      return res.status(400).json({
+        status: 'error',
+        message: cooldownParsed.error
+      });
+    }
+
     // Never allow client to inject internal fields or force active on create
     const ruleDoc = new Rule({
       graphId,
@@ -88,6 +105,7 @@ const createRule = async (req, res, next) => {
       scope: payload.scope || undefined,
       nodes: payload.nodes || [],
       edges: payload.edges || [],
+      ...(cooldownParsed.provided ? { cooldownMs: cooldownParsed.value } : {}),
       active: false
     });
 
@@ -347,6 +365,20 @@ const updateRule = async (req, res, next) => {
       rule.edges = payload.edges;
     }
 
+    if (payload.cooldownMs !== undefined) {
+      const cooldownParsed = parseOptionalCooldownMs(payload.cooldownMs);
+      if (cooldownParsed.error) {
+        return res.status(400).json({
+          status: 'error',
+          message: cooldownParsed.error
+        });
+      }
+      rule.cooldownMs = cooldownParsed.value;
+    }
+
+    rule.lastError = null;
+    rule.lastErrorAt = null;
+
     // Never allow updating _id, graphId, createdAt, updatedAt, or active via PUT
     // Document-level .save() executes pre('validate') Kahn's algorithm and schema validators
     const updatedRule = await rule.save();
@@ -432,6 +464,8 @@ const activateRuleHandler = async (req, res, next) => {
     // Step 2: Persist active status in MongoDB
     try {
       rule.active = true;
+      rule.lastError = null;
+      rule.lastErrorAt = null;
       await rule.save();
     } catch (dbError) {
       // Compensating transaction: roll back in-memory subscription
@@ -491,12 +525,15 @@ const deactivateRuleHandler = async (req, res, next) => {
       });
     }
 
-    // Step 1: Teardown subscription from in-memory registry
+    // Step 1: Teardown subscription from in-memory registry and clear alert cooldowns
     const wasLiveInRegistry = liveRuleRegistry.deactivateRule(graphId);
+    clearAlertCooldowns(graphId);
 
     // Step 2: Persist inactive state in MongoDB
     try {
       rule.active = false;
+      rule.lastError = null;
+      rule.lastErrorAt = null;
       await rule.save();
     } catch (dbError) {
       let compensationError = null;
@@ -615,8 +652,9 @@ const deleteRule = async (req, res, next) => {
       });
     }
 
-    // Step 1: Clean up any active subscription in the live registry
+    // Step 1: Clean up any active subscription in the live registry and cooldown entries
     const wasLiveInRegistry = liveRuleRegistry.deactivateRule(graphId);
+    clearAlertCooldowns(graphId);
 
     // Step 2: Delete document from MongoDB
     try {

@@ -204,7 +204,8 @@ On startup, `server/src/config/initDb.js` automatically:
 | :--- | :--- | :--- |
 | `PORT` | `5000` | HTTP and Socket.IO port |
 | `NODE_ENV` | `development` | `development`, `production`, or `test` |
-| `CLIENT_URL` | `http://localhost:3000` | Allowed CORS origin(s) for Express & Socket.IO (comma-separated supported) |
+| `TRUST_PROXY` | `false` | Reverse proxy trust (`false`, hop count e.g. `1`, preset `loopback`/`linklocal`/`uniquelocal`, or proxy IP/CIDR list; `true`/`*` rejected) |
+| `CLIENT_URL` | `http://localhost:3000` | Allowed CORS origin(s) for Express & Socket.IO (comma-separated; required without `*` in `production`) |
 | `API_KEY` | *(empty)* | Optional legacy shared API key (`X-API-Key` / `Bearer` + Socket.IO auth) |
 | `JWT_SECRET` | *(empty in dev; required >=32 chars in prod)* | HS256 JWT signing secret for user cookie/Bearer sessions |
 | `JWT_EXPIRES_IN_SECONDS` | `28800` | Session JWT lifetime in seconds (8 hours) |
@@ -219,11 +220,16 @@ On startup, `server/src/config/initDb.js` automatically:
 | `RATE_LIMIT_MAX_REQUESTS` | `300` | Max requests per IP per window for `/api/rules` & `/api/alerts` |
 | `RATE_LIMIT_TELEMETRY_MAX` | `1000` | Max requests per IP per window for `/api/telemetry` |
 | `RATE_LIMIT_AUTH_MAX` | `20` | Max login attempts per IP per window for `POST /api/auth/login` |
-| `MONGODB_URI` | `mongodb://localhost:27017/nexusflow` | MongoDB connection URI |
+| `SOCKET_RATE_LIMIT_ENABLED` | `true` (`false` in `test`) | Enables bounded per-socket and per-client Socket.IO event rate limiting |
+| `SOCKET_RATE_LIMIT_WINDOW_MS` | `60000` | Socket.IO event rate limiter window duration in ms |
+| `SOCKET_RATE_LIMIT_MAX_EVENTS` | `600` | Max inbound events per Socket.IO connection per window |
+| `SOCKET_RATE_LIMIT_CLIENT_MAX_EVENTS` | `1200` | Max inbound events per client user/deviceKey/IP across reconnects per window |
+| `MONGODB_URI` | `mongodb://localhost:27017/nexusflow` | MongoDB connection URI (required in `production`) |
 | `JSON_BODY_LIMIT` | `10mb` | Express JSON payload size limit |
 | `TELEMETRY_BULK_MAX_ITEMS` | `5000` | Max records accepted per `/api/telemetry/bulk` call |
 | `TELEMETRY_BATCH_SIZE` | `500` | Batch size for RxJS `telemetryBatcher` and chunked inserts |
 | `TELEMETRY_BATCH_INTERVAL_MS` | `100` | Flush interval (ms) for buffered telemetry mode |
+| `ALERT_COOLDOWN_MS` | `0` (`60000` in `production`) | Default duplicate-alert cooldown per `(graphId, deviceId, field)` in ms (`0` disables; escalations bypass cooldown) |
 | `ALERT_WEBHOOK_URLS` | *(empty)* | Comma-separated trusted `http(s)` webhook URLs (private/metadata IPs blocked by default) |
 | `ALERT_WEBHOOK_ALLOW_PRIVATE` | `false` | Set `true` only to permit localhost/private-network webhooks in controlled environments |
 | `ALERT_WEBHOOK_TIMEOUT_MS` | `3000` | HTTP request timeout per webhook attempt |
@@ -302,12 +308,13 @@ The **Rules** page (`client/src/pages/RulesPage.jsx`) is lazy-loaded on demand v
 
 ## 11. Testing Instructions
 
-### Backend Tests (16 suites, requires MongoDB running)
+### Backend Tests (17 suites, requires MongoDB running)
 ```powershell
 cd d:\NexusFlow\server
 npm.cmd test
 ```
 Additional targeted backend scripts:
+- `npm.cmd run test:p0` — Phase 1 P0 hardening regression suite (prod env validation, `trust proxy`, Socket.IO rate limiting, alert cooldowns, fan-out dedup, rule parity, runtime error DB sync).
 - `npm.cmd run test:auth` — Authentication, RBAC (`admin`, `operator`, `viewer`, `device`), device-scoped API keys, and production JWT enforcement tests.
 - `npm.cmd run test:rules` — Rule CRUD, startup hydration, and Socket.IO rule event tests.
 - `npm.cmd run test:security` — Security headers, rate limiting, API key auth, SSRF blocking, and input validation tests.
@@ -343,7 +350,7 @@ npm.cmd run build
   - `MockSmsProvider` records formatted/masked SMS entries in memory and `NotificationLog` rather than connecting to an external carrier gateway.
   - `nodemon` (backend dev-only dependency) carries two moderate transitive `minimatch` advisories (`npm audit --omit=dev` has 0 production vulnerabilities on both `server` and `client`).
 - **Future Enhancements**:
-  - Redis-backed distributed rate limiting / Socket.IO adapter and Express `trust proxy` / Socket.IO event rate-limiting hardening.
+  - Redis-backed distributed rate limiting and Socket.IO Redis adapter for multi-instance horizontal scaling.
   - Temporal/windowed RxJS operators (`bufferTime`, `windowTime`, rolling averages) in `nodeOperators.js`.
   - Production SMS provider adapter (e.g., Twilio) alongside `MockSmsProvider`.
-  - Automated Playwright E2E regression suite and Docker Compose deployment configuration.
+  - Production Dockerfiles / Docker Compose / Nginx deployment manifests and automated Playwright E2E regression suite.

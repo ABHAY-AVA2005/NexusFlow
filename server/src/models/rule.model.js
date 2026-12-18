@@ -9,7 +9,7 @@
  */
 
 const mongoose = require('mongoose');
-const { validateGraph, topologicalSort } = require('../compiler/graphCompiler');
+const { validateRuleDefinition } = require('../compiler/graphCompiler');
 
 const ALLOWED_NODE_TYPES = ['source', 'math', 'filter', 'action'];
 
@@ -145,7 +145,11 @@ const ruleSchema = new mongoose.Schema(
       type: String,
       required: [true, 'graphId is required and must be a unique string'],
       unique: true,
-      trim: true
+      trim: true,
+      validate: {
+        validator: (val) => typeof val === 'string' && val.length > 0 && !/\s/.test(val),
+        message: 'graphId cannot contain whitespace.'
+      }
     },
     name: {
       type: String,
@@ -183,6 +187,22 @@ const ruleSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
       index: true
+    },
+    cooldownMs: {
+      type: Number,
+      default: null,
+      validate: {
+        validator: (val) => val === null || val === undefined || (Number.isFinite(val) && val >= 0),
+        message: 'cooldownMs must be null or a non-negative finite number.'
+      }
+    },
+    lastError: {
+      type: String,
+      default: null
+    },
+    lastErrorAt: {
+      type: Date,
+      default: null
     }
   },
   {
@@ -223,11 +243,8 @@ ruleSchema.pre('validate', function () {
         edges: plainEdges
       };
 
-      // 1. Structural graph validation (node types, unique IDs, edge endpoint integrity)
-      validateGraph(graphPayload);
-
-      // 2. Topological sort & cycle detection (Kahn's algorithm)
-      topologicalSort(graphPayload);
+      // Enforce structural integrity, DAG cycle detection, node config checks, and full rule completeness
+      validateRuleDefinition(graphPayload);
     } catch (validationError) {
       const errorMessage = validationError.message;
       const targetPath = errorMessage.toLowerCase().includes('edge') ? 'edges' : 'nodes';

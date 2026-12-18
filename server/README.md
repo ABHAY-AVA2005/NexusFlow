@@ -191,9 +191,14 @@ All environment variables are loaded in `src/config/env.js`.
 |----------|------|---------------|-------------|
 | `PORT` | Number | `5000` | Port on which the HTTP and Socket.IO server listens |
 | `NODE_ENV` | String | `development` | Runtime environment (`development`, `production`, `test`) |
-| `CLIENT_URL` | String | `http://localhost:3000` | Allowed client origin(s) for CORS headers (comma-separated supported) |
-| `API_KEY` | String | *(empty)* | Optional API key (`X-API-Key` / `Bearer` + Socket.IO auth); empty disables auth |
+| `TRUST_PROXY` | Boolean / Number / String | `false` | Express reverse-proxy trust (`false`, hop count e.g. `1`, preset `loopback`/`linklocal`/`uniquelocal`, or proxy IP/CIDR list; `true`/`*` rejected) |
+| `CLIENT_URL` | String | `http://localhost:3000` | Allowed client origin(s) for CORS headers (comma-separated; required without `*` in `production`) |
+| `API_KEY` | String | *(empty)* | Optional legacy shared API key (`X-API-Key` / `Bearer` + Socket.IO auth; >=32 chars if set in production) |
 | `RATE_LIMIT_ENABLED` | Boolean | `true` (`false` in `test`) | Enables bounded in-memory API rate limiting |
+| `SOCKET_RATE_LIMIT_ENABLED` | Boolean | `true` (`false` in `test`) | Enables bounded per-socket & per-client Socket.IO event rate limiting |
+| `SOCKET_RATE_LIMIT_WINDOW_MS` | Number | `60000` | Socket.IO event rate limiter window in milliseconds |
+| `SOCKET_RATE_LIMIT_MAX_EVENTS` | Number | `600` | Max inbound Socket.IO events per socket per window |
+| `SOCKET_RATE_LIMIT_CLIENT_MAX_EVENTS` | Number | `1200` | Max inbound Socket.IO events per client principal/IP per window |
 | `RATE_LIMIT_WINDOW_MS` | Number | `60000` | Rate limiter window in milliseconds |
 | `RATE_LIMIT_MAX_REQUESTS` | Number | `300` | Max requests per IP per window for `/api/rules` & `/api/alerts` |
 | `RATE_LIMIT_TELEMETRY_MAX` | Number | `1000` | Max requests per IP per window for `/api/telemetry` |
@@ -202,6 +207,7 @@ All environment variables are loaded in `src/config/env.js`.
 | `TELEMETRY_BULK_MAX_ITEMS` | Number | `5000` | Maximum items allowed in `/api/telemetry/bulk` |
 | `TELEMETRY_BATCH_SIZE` | Number | `500` | Chunk / RxJS buffer batch size |
 | `TELEMETRY_BATCH_INTERVAL_MS` | Number | `100` | RxJS batcher flush interval in milliseconds |
+| `ALERT_COOLDOWN_MS` | Number | `0` (`60000` in `production`) | Duplicate-alert cooldown window per `(graphId, deviceId, field)` in ms (`0` disables default cooldown) |
 | `ALERT_WEBHOOK_URLS` | String | *(empty)* | Comma-separated trusted HTTP/HTTPS webhook destinations |
 | `ALERT_WEBHOOK_ALLOW_PRIVATE` | Boolean | `false` | Permit private/localhost webhooks when explicitly set `true` |
 | `ALERT_WEBHOOK_TIMEOUT_MS` | Number | `3000` | Per-attempt webhook timeout in ms |

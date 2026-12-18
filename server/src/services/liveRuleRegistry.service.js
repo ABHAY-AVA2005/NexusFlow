@@ -10,9 +10,23 @@
  * @module services/liveRuleRegistry.service
  */
 
-const { filter } = require('rxjs/operators');
+const { filter, tap, share } = require('rxjs/operators');
 const { getTelemetryStream } = require('./telemetryStream.service');
 const { validateGraph, topologicalSort, compileGraphToStream } = require('../compiler/graphCompiler');
+
+const MAX_TRACKED_EVAL_KEYS = 2000;
+
+const trackBoundedKey = (set, key) => {
+  if (set.has(key)) {
+    return false;
+  }
+  set.add(key);
+  if (set.size > MAX_TRACKED_EVAL_KEYS) {
+    const oldest = set.values().next().value;
+    set.delete(oldest);
+  }
+  return true;
+};
 
 /**
  * In-memory registry of active rule subscriptions, keyed by graphId.
@@ -140,13 +154,22 @@ const activateRule = (rule, options = {}) => {
   // Base telemetry source: defaults to singleton central telemetry stream
   const baseTelemetry$ = options.telemetry$ || getTelemetryStream();
 
-  // Apply scope filtering before graph execution
+  // Apply scope filtering and evaluation sequencing before graph execution
+  // share() guarantees a multi-branch/fan-out rule shares a single upstream subscription cleanly
+  let currentEvalSeq = 0;
   const scopedTelemetry$ = baseTelemetry$.pipe(
-    filter((record) => matchesScope(normalizedScope, record))
+    filter((record) => matchesScope(normalizedScope, record)),
+    tap(() => {
+      currentEvalSeq += 1;
+    }),
+    share()
   );
 
   // Compile visual rule graph to reactive RxJS stream pipeline
   const ruleStream$ = compileGraphToStream(graphPayload, scopedTelemetry$);
+
+  const seenExecKeys = new Set();
+  const seenAlertKeys = new Set();
 
   const registryEntry = {
     graphId,
@@ -166,19 +189,29 @@ const activateRule = (rule, options = {}) => {
   // if an unhandled error is dispatched synchronously during subscription construction.
   let subscription = null;
 
-  // Subscribe to rule output with strict error isolation
+  // Subscribe to rule output with strict error isolation & multi-action fan-out deduplication
   subscription = ruleStream$.subscribe({
     next: (result) => {
       try {
-        registryEntry.executionCount += 1;
+        const evalKey = result && (result._id !== undefined || result.id !== undefined)
+          ? String(result._id ?? result.id)
+          : `seq:${currentEvalSeq}`;
+
+        const isNewExecution = trackBoundedKey(seenExecKeys, evalKey);
+        const isAlertBranch = Boolean(result && result.alert);
+        const isNewAlert = isAlertBranch && trackBoundedKey(seenAlertKeys, evalKey);
+
+        if (isNewExecution) {
+          registryEntry.executionCount += 1;
+        }
         registryEntry.lastResult = result;
 
-        if (result && result.alert) {
+        if (isNewAlert) {
           registryEntry.alertCount += 1;
           registryEntry.lastAlertAt = new Date();
         }
 
-        if (typeof options.onResult === 'function') {
+        if ((isNewExecution || isNewAlert) && typeof options.onResult === 'function') {
           options.onResult(result, {
             graphId: registryEntry.graphId,
             name: registryEntry.name,
@@ -186,11 +219,11 @@ const activateRule = (rule, options = {}) => {
             alertCount: registryEntry.alertCount,
             lastAlertAt: registryEntry.lastAlertAt,
             activatedAt: registryEntry.activatedAt,
-            alertTriggered: Boolean(result && result.alert)
+            alertTriggered: isNewAlert
           });
         }
 
-        if (result && result.alert && typeof options.onAlert === 'function') {
+        if (isNewAlert && typeof options.onAlert === 'function') {
           options.onAlert(result);
         }
       } catch (handlerErr) {

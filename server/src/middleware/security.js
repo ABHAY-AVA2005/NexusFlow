@@ -46,7 +46,10 @@ const securityHeaders = (req, res, next) => {
   res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
   res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
 
-  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const trustProxyEnabled = Boolean(
+    req.app && typeof req.app.get === 'function' && req.app.get('trust proxy')
+  );
+  const isHttps = req.secure || (trustProxyEnabled && req.headers['x-forwarded-proto'] === 'https');
   if (config.nodeEnv === 'production' && isHttps) {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   }

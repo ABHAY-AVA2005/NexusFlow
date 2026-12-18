@@ -33,6 +33,118 @@ let _io = null;
 const DASHBOARD_ROOM = 'dashboard';
 const _emittedAlertIds = new Set();
 const MAX_TRACKED_ALERT_IDS = 1000;
+const _activeLimiters = new Set();
+
+const getSocketClientKey = (socket) => {
+  const auth = socket?.data?.auth;
+  if (auth && auth.authenticated) {
+    if (auth.type === 'deviceKey' && auth.keyId) {
+      return `deviceKey:${auth.keyId}`;
+    }
+    if (auth.userId) {
+      return `user:${auth.userId}`;
+    }
+  }
+  const addr = socket?.handshake?.address || socket?.conn?.remoteAddress || 'unknown';
+  return `ip:${addr}`;
+};
+
+/**
+ * Creates a bounded fixed-window in-memory rate limiter for Socket.IO events,
+ * enforcing limits both per socket connection and per client principal/IP across reconnects.
+ */
+const createSocketRateLimiter = (options = {}) => {
+  const enabled = options.enabled !== undefined
+    ? Boolean(options.enabled)
+    : Boolean(config.socketRateLimitEnabled);
+  const windowMs = Number.isFinite(options.windowMs) && options.windowMs > 0
+    ? options.windowMs
+    : config.socketRateLimitWindowMs;
+  const maxEvents = Number.isFinite(options.maxEvents) && options.maxEvents > 0
+    ? options.maxEvents
+    : config.socketRateLimitMaxEvents;
+  const clientMaxEvents = Number.isFinite(options.clientMaxEvents) && options.clientMaxEvents > 0
+    ? options.clientMaxEvents
+    : Math.max(maxEvents, config.socketRateLimitClientMaxEvents || maxEvents * 2);
+  const maxEntries = Number.isFinite(options.maxEntries) && options.maxEntries > 0
+    ? options.maxEntries
+    : 10000;
+
+  const socketBuckets = new Map();
+  const clientBuckets = new Map();
+
+  const cleanupTimer = setInterval(() => {
+    const now = Date.now();
+    for (const [key, entry] of socketBuckets.entries()) {
+      if (entry.resetAt <= now) socketBuckets.delete(key);
+    }
+    for (const [key, entry] of clientBuckets.entries()) {
+      if (entry.resetAt <= now) clientBuckets.delete(key);
+    }
+  }, Math.min(windowMs, 60000));
+
+  if (typeof cleanupTimer.unref === 'function') {
+    cleanupTimer.unref();
+  }
+
+  const incrementBucket = (map, key, limit, now) => {
+    let entry = map.get(key);
+    if (!entry || entry.resetAt <= now) {
+      if (!entry && map.size >= maxEntries) {
+        const oldestKey = map.keys().next().value;
+        if (oldestKey !== undefined) {
+          map.delete(oldestKey);
+        }
+      }
+      entry = { count: 0, resetAt: now + windowMs };
+      map.set(key, entry);
+    }
+    entry.count += 1;
+    const retryAfterSeconds = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+    return {
+      exceeded: entry.count > limit,
+      count: entry.count,
+      retryAfterSeconds
+    };
+  };
+
+  const consume = (socket) => {
+    if (!enabled) {
+      return { allowed: true, retryAfterSeconds: 0 };
+    }
+    const now = Date.now();
+    const sockRes = incrementBucket(socketBuckets, String(socket?.id || 'unknown'), maxEvents, now);
+    const clientRes = incrementBucket(clientBuckets, getSocketClientKey(socket), clientMaxEvents, now);
+
+    if (sockRes.exceeded || clientRes.exceeded) {
+      return {
+        allowed: false,
+        retryAfterSeconds: Math.max(sockRes.retryAfterSeconds, clientRes.retryAfterSeconds)
+      };
+    }
+
+    return { allowed: true, retryAfterSeconds: 0 };
+  };
+
+  const removeSocket = (socketId) => {
+    if (socketId) {
+      socketBuckets.delete(String(socketId));
+    }
+  };
+
+  const stop = () => {
+    clearInterval(cleanupTimer);
+    socketBuckets.clear();
+    clientBuckets.clear();
+  };
+
+  return {
+    enabled,
+    consume,
+    removeSocket,
+    stop
+  };
+};
 
 const trackEmittedAlertId = (alertId) => {
   if (_emittedAlertIds.has(alertId)) {
@@ -178,6 +290,10 @@ const emitRuleStatus = (statusPayload) => {
 const clearSocketState = () => {
   _io = null;
   _emittedAlertIds.clear();
+  for (const limiter of _activeLimiters) {
+    limiter.stop();
+  }
+  _activeLimiters.clear();
 };
 
 // ==========================================
@@ -195,7 +311,7 @@ const clearSocketState = () => {
  * @param {import('http').Server} httpServer - The Node.js HTTP server instance.
  * @returns {import('socket.io').Server} The configured Socket.IO server.
  */
-const initializeSocket = (httpServer) => {
+const initializeSocket = (httpServer, options = {}) => {
   // Create the Socket.IO server.
   // cors: allows the same origin(s) as Express so dashboard clients can connect.
   const io = new Server(httpServer, {
@@ -205,6 +321,9 @@ const initializeSocket = (httpServer) => {
       credentials: true
     }
   });
+
+  const rateLimiter = createSocketRateLimiter(options.rateLimit || {});
+  _activeLimiters.add(rateLimiter);
 
   // Enforce authentication during Socket.IO handshake (JWT cookie/token, device API key, or legacy API_KEY)
   io.use(async (socket, next) => {
@@ -227,6 +346,8 @@ const initializeSocket = (httpServer) => {
     try {
       return await originalClose(...args);
     } finally {
+      rateLimiter.stop();
+      _activeLimiters.delete(rateLimiter);
       if (_io === io) {
         _io = null;
       }
@@ -244,6 +365,18 @@ const initializeSocket = (httpServer) => {
       socket.join(DASHBOARD_ROOM);
     }
 
+    // Rate-limit arbitrary non-telemetry inbound client events to stop event floods
+    socket.use(([eventName], next) => {
+      if (eventName === 'telemetry:send') {
+        return next();
+      }
+      const rateCheck = rateLimiter.consume(socket);
+      if (!rateCheck.allowed) {
+        return next(new Error('Rate limit exceeded for Socket.IO events.'));
+      }
+      return next();
+    });
+
     console.log(`[Socket.IO] Client connected: ${socket.id}`);
 
     // ----- telemetry:send -----
@@ -254,7 +387,26 @@ const initializeSocket = (httpServer) => {
       // so downstream code can call it unconditionally.
       const ack = typeof callback === 'function' ? callback : () => {};
 
-      // --- Step 0: RBAC Check for Authenticated Sockets ---
+      // --- Step 0a: Per-socket & per-client event rate limiting ---
+      const rateCheck = rateLimiter.consume(socket);
+      if (!rateCheck.allowed) {
+        const rateMsg = `Too many telemetry events. Retry after ${rateCheck.retryAfterSeconds}s.`;
+        socket.emit('telemetry:error', {
+          status: 'error',
+          code: 'RATE_LIMITED',
+          message: rateMsg,
+          retryAfterSeconds: rateCheck.retryAfterSeconds
+        });
+        ack({
+          status: 'error',
+          code: 'RATE_LIMITED',
+          message: rateMsg,
+          retryAfterSeconds: rateCheck.retryAfterSeconds
+        });
+        return;
+      }
+
+      // --- Step 0b: RBAC Check for Authenticated Sockets ---
       const socketAuth = socket.data?.auth;
       if (socketAuth && socketAuth.authenticated && !['admin', 'operator', 'device'].includes(socketAuth.role)) {
         const forbiddenMsg = 'Forbidden: insufficient permissions to ingest telemetry.';
@@ -369,6 +521,7 @@ const initializeSocket = (httpServer) => {
     // Socket.IO automatically removes the socket from all rooms and from
     // the io.sockets pool, so no manual cleanup is needed.
     socket.on('disconnect', (reason) => {
+      rateLimiter.removeSocket(socket.id);
       console.log(`[Socket.IO] Client disconnected: ${socket.id} (reason: ${reason})`);
     });
   });
