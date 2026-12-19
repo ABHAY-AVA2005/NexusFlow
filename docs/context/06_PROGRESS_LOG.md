@@ -991,3 +991,44 @@ The following tasks remain pending and will proceed once the compiler contract i
 
 ### Remaining Phase 1 / Production Items
 - Production Dockerfiles (`server/Dockerfile`, `client/Dockerfile`), Docker Compose (`docker-compose.yml`), and Nginx reverse-proxy configuration (`nginx.conf`, with `TRUST_PROXY=1` documentation) remain for Checkpoint 5 before moving to Phase 2 (P1 Reliability).
+
+---
+
+## Checkpoint 5 — Production Deployment & Docker Infrastructure (19 December 2026)
+
+| Metadata | Details |
+| :--- | :--- |
+| **Activity** | Checkpoint 5 (Backend/Frontend Dockerfiles, Unprivileged Nginx Reverse Proxy, Docker Compose, Env Template, Proxy-Safe Client Config & Docs) |
+| **Branch** | `kajal-backend` |
+| **Base Commit** | `1be1816` |
+| **Status** | Completed & Verified (Docker Engine build / `nginx -t` pending Docker Desktop startup) |
+
+### Completed Work
+1. **Backend Containerization (`server/Dockerfile`, `server/.dockerignore`)**:
+   - Multi-stage build using supported Node.js 22 LTS (`node:22-alpine`).
+   - Stage 1 (`deps`) runs `npm ci --omit=dev --no-audit --no-fund` and clears npm cache; Stage 2 (`runtime`) copies only production `node_modules`, `package.json`, `package-lock.json`, `server.js`, and `src/` owned by non-root `node` (`USER node`).
+   - Added Node.js `HEALTHCHECK` calling `GET http://127.0.0.1:${PORT}/health` (requires HTTP `200`, confirming MongoDB connectivity).
+   - `.dockerignore` excludes `.env*`, `node_modules`, `tests`, `scripts`, logs, and VCS metadata.
+2. **Frontend Containerization & Unprivileged Nginx Reverse Proxy (`client/Dockerfile`, `client/.dockerignore`, `client/nginx.conf`, `client/src/config/env.js`, `client/src/config/env.test.js`)**:
+   - Multi-stage build compiling the React/Vite app with Node.js 22 LTS (`VITE_API_BASE_URL=/`, `VITE_SOCKET_URL=/`) and serving static files from `nginxinc/nginx-unprivileged:1.27-alpine` as non-root `USER nginx` on port `8080`.
+   - Updated `client/src/config/env.js` so `VITE_API_BASE_URL=/` resolves to `''` (producing `/api/...` and `/health`) while `VITE_SOCKET_URL=/` resolves to `'/'` (preventing broken `https://` parsing in `socket.io-client` v4) and preserving local dev `http://localhost:5000` defaults. Added `client/src/config/env.test.js` (3 unit tests).
+   - Configured `client/nginx.conf` with `server_tokens off`, `client_max_body_size 10m`, gzip compression, immutable `/assets/` caching, `no-cache` SPA `/index.html` fallback, static-response security headers (CSP, `nosniff`, `DENY`, `Referrer-Policy`, `Permissions-Policy`), dotfile blocking, `/nginx-health` liveness endpoint, `/health` proxy, `/api/` reverse proxy, and `/socket.io/` WebSocket + long-polling proxy using `map $http_upgrade $connection_upgrade` and 3600s timeouts.
+3. **Docker Compose & Secret-Free Configuration (`docker-compose.yml`, `.env.docker.example`, `.gitignore`)**:
+   - Defined `mongo` (`mongo:7`, persistent `mongo_data` volume, `mongosh` ping health check), `backend` (healthy Mongo dependency, `init: true`, `stop_grace_period: 15s`, `TRUST_PROXY=${TRUST_PROXY:-1}`, `AUTH_REQUIRED=true`, `ALERT_WEBHOOK_ALLOW_PRIVATE=false`, Node `/health` health check), and `frontend` (healthy backend dependency, only service publishing `${APP_PORT:-8080}:8080`).
+   - Kept `mongo` and `backend` strictly unexposed on the internal `nexusflow-internal` bridge network (outbound egress preserved for configured public webhooks).
+   - Hardened containers with `read_only: true`, `/tmp` `tmpfs`, `cap_drop: [ALL]`, `no-new-privileges:true`, and JSON log rotation.
+   - Required all secrets/environment values (`MONGO_INITDB_ROOT_USERNAME`, `MONGO_INITDB_ROOT_PASSWORD`, `MONGODB_URI`, `CLIENT_URL`, `JWT_SECRET`) via Compose `:?` interpolation with zero hardcoded credentials. Updated `.gitignore` to track `.env.docker.example` while ignoring real `.env*` files.
+4. **Documentation (`README.md`, `server/README.md`, `docs/context/06_PROGRESS_LOG.md`)**:
+   - Documented Docker prerequisites, `.env.docker.example` setup, build/start/shutdown commands, persistent `mongo_data` volume behavior, health-check verification, `TRUST_PROXY=1` vs `2` topology, TLS termination requirements, and single-instance limitations.
+
+### Verification Commands & Results
+- **Backend Tests (`cd server; npm.cmd test` against isolated temporary `mongod` v9.0 instance)**: **17 suites, 856 assertions passed, 0 failed**.
+- **Frontend Tests (`cd client; npm.cmd test`)**: **11 test files, 63 tests passed, 0 failed**.
+- **Frontend Production Build (`cd client; npm.cmd run build`)**: **Passed** (default build & `VITE_API_BASE_URL=/ VITE_SOCKET_URL=/` reverse-proxy build; bundle secret scan found zero `VITE_API_KEY`, `X-API-Key`, `localStorage`, or `sessionStorage` leaks).
+- **Docker Compose Validation (`docker compose -f docker-compose.yml config --quiet`)**: **Passed (`exit 0`)** with valid synthetic env vars; verified fail-fast rejection (`exit 1`) when required secrets are missing.
+- **Nginx & Socket.IO Proxy Static Audit**: Verified balanced braces (`11/11`) and all required WebSocket/forwarding/timeout/security directives in `client/nginx.conf`.
+- **Docker Image Build & Live `nginx -t`**: **Not executed** because Docker Desktop's Linux engine daemon (`dockerDesktopLinuxEngine`) was not running and `nginx` is not installed natively on this Windows host.
+
+### Known Limitations & Remaining Items
+- TLS termination is not bundled inside `client/nginx.conf`; place a TLS-terminating proxy/load balancer in front of Nginx for internet-facing HTTPS deployments and set `TRUST_PROXY=2`, `CLIENT_URL=https://...`, and `COOKIE_SECURE=true`.
+- Run `docker compose up -d --build` and `docker compose exec frontend nginx -t` once Docker Desktop / Docker Engine is started to verify live image builds and end-to-end container startup.

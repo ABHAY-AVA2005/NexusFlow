@@ -89,6 +89,8 @@ server/
 ├── package-lock.json                  # Locked dependency graph
 ├── .env                               # Local environment variables (git-ignored)
 ├── .env.example                       # Environment variable template
+├── .dockerignore                      # Docker build-context exclusions (.env, node_modules, tests)
+├── Dockerfile                         # Multi-stage non-root Node.js 22 LTS production image
 ├── .gitignore                         # Git exclusion rules
 │
 ├── src/
@@ -272,6 +274,23 @@ npm run dev
 # Production mode
 npm start
 ```
+
+### Docker & Reverse-Proxy Deployment
+For containerized production deployment with MongoDB 7, Nginx reverse proxy, and non-root containers, use the root `docker-compose.yml` and `.env.docker.example`:
+
+```powershell
+# From repository root (D:\NexusFlow)
+Copy-Item .env.docker.example .env   # Populate all required secrets first
+docker compose config --quiet
+docker compose up -d --build
+docker compose ps
+curl http://localhost:8080/health    # Proxied to backend:5000/health
+```
+
+- **Proxy Topology (`TRUST_PROXY`)**: `docker-compose.yml` sets `TRUST_PROXY=1` to match the single Nginx hop in `client/nginx.conf`, which forwards `X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`, and `X-Forwarded-Port` for `/api/`, `/health`, and `/socket.io/` (including WebSocket `Upgrade` headers). Set `TRUST_PROXY=2` **only** when another external TLS terminator/load balancer sits in front of Nginx. Never use `TRUST_PROXY=true` or `*`.
+- **Health Checks**: The backend Dockerfile runs an internal Node.js `HEALTHCHECK` against `GET http://127.0.0.1:5000/health` (requires HTTP `200`, meaning MongoDB is connected). Nginx handles `/nginx-health` for its own liveness check and proxies `/health` externally.
+- **Persistent Data & Shutdown**: `docker compose down` sends `SIGTERM` (handled by `server.js` `gracefulShutdown`, `stop_grace_period: 15s`) and preserves the `mongo_data` volume. Only `docker compose down -v` deletes persisted MongoDB data.
+- **Security Constraints**: Only Nginx port `${APP_PORT:-8080}` is published publicly; MongoDB (`:27017`) and backend (`:5000`) remain internal to `nexusflow-internal`. Production startup validation enforces strong `JWT_SECRET`, valid non-wildcard `CLIENT_URL`, `MONGODB_URI`, `AUTH_REQUIRED=true`, `ALERT_WEBHOOK_ALLOW_PRIVATE=false`, and `COOKIE_SECURE=true` for HTTPS origins. Note that in-memory HTTP/Socket.IO rate limits operate per backend instance, and behind Nginx the unauthenticated `socket.handshake.address` fallback sees the Nginx IP (mitigated in production because all sockets must authenticate, so rate limiting keys by `user:<id>` or `deviceKey:<id>`).
 
 ### Successful Startup Banner
 ```

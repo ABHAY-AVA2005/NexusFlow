@@ -1,0 +1,32 @@
+# Git & VCS
+.git
+.gitignore
+
+# Dependencies & build output (rebuilt inside Docker build stage)
+node_modules
+dist
+coverage
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Environment files & secrets (never bake into images)
+.env
+.env.*
+*.env
+!.env.example
+
+# Tests & docs not needed inside container image
+src/**/*.test.js
+src/**/*.test.jsx
+*.md
+Dockerfile*
+.dockerignore
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode
+.idea

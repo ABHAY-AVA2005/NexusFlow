@@ -78,12 +78,16 @@ IoT Sensors / Edge Gateways
 NexusFlow/
 ├── README.md                              # Project documentation
 ├── LICENSE                                # ISC License
+├── docker-compose.yml                     # Production stack (MongoDB, backend, frontend/Nginx)
+├── .env.docker.example                    # Docker Compose production environment template
 ├── shared/
 │   └── graph-schema.json                  # Shared JSON schema for visual rule graphs
 ├── docs/
 │   └── context/
 │       └── 06_PROGRESS_LOG.md             # Chronological engineering progress log
 ├── server/
+│   ├── Dockerfile                         # Multi-stage non-root Node.js 22 LTS backend image
+│   ├── .dockerignore                      # Excludes .env, node_modules, tests from image context
 │   ├── server.js                          # Express + Socket.IO entry point & graceful shutdown
 │   ├── package.json
 │   ├── .env.example
@@ -107,8 +111,11 @@ NexusFlow/
 │   │   │                                  # notificationLog, socketManager
 │   │   └── validators/
 │   │       └── telemetryValidator.js      # Pure telemetry & batch payload validators
-│   └── tests/                             # 16 automated backend test suites
+│   └── tests/                             # 17 automated backend test suites
 └── client/
+    ├── Dockerfile                         # Multi-stage Vite build + unprivileged Nginx image
+    ├── .dockerignore                      # Excludes .env, node_modules, dist, tests from image context
+    ├── nginx.conf                         # Reverse proxy (/api/, /health, /socket.io/) & SPA config
     ├── index.html
     ├── package.json
     ├── vite.config.js
@@ -118,7 +125,9 @@ NexusFlow/
         ├── App.dom.test.jsx               # Interactive RTL DOM tests (auth, RBAC, 401/logout cleanup, Socket.IO)
         ├── main.jsx
         ├── index.css
-        ├── config/env.js                  # VITE_API_BASE_URL & VITE_SOCKET_URL
+        ├── config/
+        │   ├── env.js                     # VITE_API_BASE_URL & VITE_SOCKET_URL (supports `/` proxy paths)
+        │   └── env.test.js                # Vitest unit tests for local & reverse-proxy URL resolution
         ├── context/
         │   ├── AuthContext.jsx            # Centralized session restoration, login/logout & RBAC context
         │   └── AuthContext.test.jsx       # Vitest tests for AuthContext race conditions & defaults
@@ -241,8 +250,86 @@ On startup, `server/src/config/initDb.js` automatically:
 ### Frontend (`client/.env`)
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `VITE_API_BASE_URL` | `http://localhost:5000` | Backend REST base URL |
-| `VITE_SOCKET_URL` | `http://localhost:5000` | Backend Socket.IO server URL |
+| `VITE_API_BASE_URL` | `http://localhost:5000` | Backend REST base URL (set to `/` for same-origin Nginx reverse-proxy builds) |
+| `VITE_SOCKET_URL` | `http://localhost:5000` | Backend Socket.IO server URL (set to `/` for same-origin Nginx reverse-proxy builds) |
+
+---
+
+## 7b. Docker & Production Deployment
+
+NexusFlow includes multi-stage Dockerfiles, an unprivileged Nginx reverse proxy, and a production-hardened Docker Compose stack (`docker-compose.yml`).
+
+### Topology
+```text
+Client (HTTPS/HTTP)
+  └──► frontend (nginxinc/nginx-unprivileged:1.27-alpine, :8080)
+         ├── /           → static React/Vite SPA build (gzip, immutable /assets/)
+         ├── /api/       → http://backend:5000/api/   (REST + forwarded headers)
+         ├── /health     → http://backend:5000/health (200 OK / 503 degraded)
+         └── /socket.io/ → http://backend:5000/socket.io/ (WebSocket Upgrade + polling)
+                             └──► mongo (mongo:7, :27017, persistent volume mongo_data)
+```
+Only the Nginx frontend port (`${APP_PORT:-8080}`) is published to the host. `mongo` and `backend` communicate exclusively over the internal `nexusflow-internal` Docker bridge network and are **not exposed publicly**.
+
+### Prerequisites
+- **Docker Engine** 24+ (or Docker Desktop) with **Docker Compose** v2 (`docker compose`)
+- At least 2 GB RAM available for MongoDB + build stages
+
+### Environment Configuration
+1. Copy the Docker environment template to an untracked `.env` file:
+   ```powershell
+   Copy-Item .env.docker.example .env
+   ```
+2. Fill in **all required secrets** (Compose fails fast if any required variable is blank; no credentials are hardcoded):
+   - `MONGO_INITDB_ROOT_USERNAME` & `MONGO_INITDB_ROOT_PASSWORD`
+   - `MONGODB_URI` (e.g., `mongodb://nexusflow_admin:<URL_ENCODED_PASSWORD>@mongo:27017/nexusflow?authSource=admin`)
+   - `JWT_SECRET` (minimum 32 random chars; generate with `node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"`)
+   - `CLIENT_URL` (exact origin without wildcard, e.g., `https://nexusflow.example.com`)
+   - `TRUST_PROXY=1` (matches the single Nginx hop in front of Express; set to `2` **only** if an external TLS terminator/load balancer sits in front of Nginx)
+   - `COOKIE_SECURE=true` (mandatory when `CLIENT_URL` uses HTTPS; override to `false` **only** for isolated local plain-HTTP testing at `http://localhost:8080`)
+   - Optional initial admin bootstrap: `ADMIN_EMAIL`, `ADMIN_USERNAME`, `ADMIN_PASSWORD` (min 8 chars, non-default)
+
+### Build & Startup Commands
+```powershell
+# Validate interpolated Compose configuration
+docker compose config --quiet
+
+# Build images and start all services in the background
+docker compose up -d --build
+
+# Check container status and health checks
+docker compose ps
+
+# Follow service logs
+docker compose logs -f
+```
+
+### Health-Check Verification
+- **Nginx liveness** (used by `frontend` container health check): `GET http://localhost:8080/nginx-health` → `200 healthy`
+- **Backend + MongoDB readiness** (proxied through Nginx):
+  ```powershell
+  curl http://localhost:8080/health
+  ```
+  Returns HTTP `200` (`status: "OK"`, `database.status: "connected"`) when ready, or HTTP `503` when MongoDB is unavailable.
+- Internal container health checks also verify MongoDB (`mongosh` `adminCommand('ping')`) and backend (`node` HTTP GET `127.0.0.1:5000/health`).
+
+### Shutdown & Persistent Database Behavior
+```powershell
+# Stop and remove containers & network — MongoDB data volume (mongo_data) is PRESERVED
+docker compose down
+
+# Stop and DELETE all persisted MongoDB data (destructive!)
+docker compose down -v
+```
+When restarting with `docker compose up -d`, `mongo_data` retains the `telemetry` Time-Series collection, users, device keys, rules, and alerts, and the backend automatically re-hydrates all persisted active rules on boot.
+
+### Security Measures & Production Deployment Limitations
+- **Container Hardening**: Both `backend` (`node:22-alpine`, `USER node`) and `frontend` (`nginxinc/nginx-unprivileged:1.27-alpine`, `USER nginx`) run as non-root users with `read_only: true`, `/tmp` `tmpfs`, `cap_drop: [ALL]`, `no-new-privileges:true`, and JSON log rotation.
+- **No Baked Secrets**: `.dockerignore` excludes `.env*`, `node_modules`, and test files from image build contexts; `backend` only installs production dependencies (`npm ci --omit=dev`).
+- **TLS Termination Required**: The provided `client/nginx.conf` listens on plain HTTP `:8080`. For internet-facing production deployments, terminate TLS in front of NexusFlow (e.g., load balancer, Cloudflare, Traefik, or host Nginx with Let's Encrypt), set `CLIENT_URL=https://...`, `COOKIE_SECURE=true`, and set `TRUST_PROXY=2` (and configure the outer proxy to overwrite `X-Forwarded-Proto`).
+- **Outbound Network Access**: `nexusflow-internal` uses `driver: bridge` (not `internal: true`) so the backend can dispatch configured public `ALERT_WEBHOOK_URLS`. Private/metadata webhook targets remain blocked by `ALERT_WEBHOOK_ALLOW_PRIVATE=false`.
+- **Single-Instance State**: Rate limiting (`server/src/middleware/security.js`), Socket.IO rate limiting, and Socket.IO broadcasts remain in-memory per process. Horizontal multi-replica scaling requires a shared Redis store and Socket.IO Redis adapter.
+- **Socket.IO Client IP Fallback**: Behind Nginx, authenticated Socket.IO rate limiting keys per `user:<id>` or `deviceKey:<id>`; the IP fallback (`socket.handshake.address`) sees the Nginx container IP, though anonymous sockets are blocked in production (`AUTH_REQUIRED=true`).
 
 ---
 
@@ -322,7 +409,7 @@ Additional targeted backend scripts:
 - `npm.cmd run test:phase1` / `test:phase2` / `test:phase3` / `test:rest` / `test:hydration`
 - `npm.cmd run benchmark` — Runs `scripts/loadTest.js` bulk telemetry throughput benchmark (direct and `--mode=buffered`).
 
-### Frontend Tests & Production Build (10 test files, 59 tests)
+### Frontend Tests & Production Build (11 test files, 63 tests)
 ```powershell
 cd d:\NexusFlow\client
 npm.cmd test
@@ -353,4 +440,4 @@ npm.cmd run build
   - Redis-backed distributed rate limiting and Socket.IO Redis adapter for multi-instance horizontal scaling.
   - Temporal/windowed RxJS operators (`bufferTime`, `windowTime`, rolling averages) in `nodeOperators.js`.
   - Production SMS provider adapter (e.g., Twilio) alongside `MockSmsProvider`.
-  - Production Dockerfiles / Docker Compose / Nginx deployment manifests and automated Playwright E2E regression suite.
+  - TLS termination/certificate automation, multi-replica Redis adapters, and automated Playwright E2E regression suite.

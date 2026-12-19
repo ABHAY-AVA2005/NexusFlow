@@ -1,0 +1,33 @@
+# Git & VCS
+.git
+.gitignore
+
+# Dependencies (installed cleanly inside Docker build stage)
+node_modules
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Environment files & secrets (never bake into images)
+.env
+.env.*
+*.env
+!.env.example
+
+# Tests, benchmarks, logs & docs not needed in production image
+tests
+scripts
+coverage
+logs
+*.log
+README.md
+Dockerfile*
+.dockerignore
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode
+.idea
