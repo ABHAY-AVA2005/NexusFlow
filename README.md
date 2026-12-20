@@ -78,6 +78,9 @@ IoT Sensors / Edge Gateways
 NexusFlow/
 ├── README.md                              # Project documentation
 ├── LICENSE                                # ISC License
+├── .github/
+│   └── workflows/
+│       └── ci.yml                         # GitHub Actions CI (tests, build, Compose/Nginx, Docker builds)
 ├── docker-compose.yml                     # Production stack (MongoDB, backend, frontend/Nginx)
 ├── .env.docker.example                    # Docker Compose production environment template
 ├── shared/
@@ -415,6 +418,19 @@ cd d:\NexusFlow\client
 npm.cmd test
 npm.cmd run build
 ```
+
+### GitHub Actions CI/CD (`.github/workflows/ci.yml`)
+Automated CI runs on every push to `kajal-backend` and every pull request targeting `main` (with `concurrency` cancellation, minimal read-only `permissions: contents: read`, and no automatic production deployment):
+
+| Job | Timeout | Automated Checks |
+| :--- | :---: | :--- |
+| **Backend Tests (Node 22 + MongoDB 7)** | 15 min | `mongo:7` service container with `mongosh` ping health check, `npm ci` (lockfile-enforced with npm cache), and full `server` test suite (17 suites) |
+| **Frontend Tests & Production Build** | 10 min | `npm ci` (lockfile-enforced with npm cache), Vitest + RTL suite (`npm test`), and Vite production build using reverse-proxy paths (`VITE_API_BASE_URL=/`, `VITE_SOCKET_URL=/`) |
+| **Docker Compose & Nginx Validation** | 5 min | Verifies `docker-compose.yml` fails fast when required secrets are missing, passes `config --quiet` using ephemeral `openssl rand` values (masked, never hardcoded), and checks `client/nginx.conf` syntax via `nginx -t` inside `nginxinc/nginx-unprivileged:1.27-alpine` |
+| **Docker Image Build (`backend`, `frontend`)** | 15 min | Matrix Buildx build (`push: false`, `fail-fast: false`, BuildKit GHA caching) for `server/Dockerfile` and `client/Dockerfile` |
+
+- **Required GitHub Actions Configuration**: No repository secrets are required to run CI. All validation values are generated ephemerally per job run and masked in logs. Optionally configure branch protection rules on `main` to require all four CI jobs to pass before merging.
+- **Docker Validation Status**: Static inspection, `docker compose config --quiet` (valid + missing-secret fail-fast), and container build-context checks pass locally. Live local image builds, container startup, live health checks, Nginx reverse-proxy tests, Socket.IO-over-Nginx tests, persistent volume checks, and restart tests depend on a running Docker Engine (they are not executed on hosts where Docker Desktop Linux Engine is stopped); GitHub Actions CI runs `nginx -t` and both Docker image builds on `ubuntu-latest` runners.
 
 ---
 

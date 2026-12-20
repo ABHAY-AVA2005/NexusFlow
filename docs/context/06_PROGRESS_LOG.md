@@ -1032,3 +1032,47 @@ The following tasks remain pending and will proceed once the compiler contract i
 ### Known Limitations & Remaining Items
 - TLS termination is not bundled inside `client/nginx.conf`; place a TLS-terminating proxy/load balancer in front of Nginx for internet-facing HTTPS deployments and set `TRUST_PROXY=2`, `CLIENT_URL=https://...`, and `COOKIE_SECURE=true`.
 - Run `docker compose up -d --build` and `docker compose exec frontend nginx -t` once Docker Desktop / Docker Engine is started to verify live image builds and end-to-end container startup.
+
+---
+
+## Checkpoint 6 — Docker Deployment Validation & GitHub Actions CI/CD (20 December 2026)
+
+| Metadata | Details |
+| :--- | :--- |
+| **Activity** | Checkpoint 6 (Docker Config Validation, GitHub Actions CI Workflow, CI Security & Caching, Documentation, Full Verification) |
+| **Branch** | `kajal-backend` |
+| **Base Commit** | `b388dcb` |
+| **Status** | Completed & Verified (live local Docker Engine daemon unavailable) |
+
+### Completed Work
+1. **Docker Deployment Configuration Audit & Validation**:
+   - Inspected `server/Dockerfile`, `client/Dockerfile`, `docker-compose.yml`, `client/nginx.conf`, `.env.docker.example`, `server/.dockerignore`, and `client/.dockerignore`.
+   - Verified `server/src` and `client/src` do not reference `shared/` or files outside their respective Docker build contexts, multi-stage non-root runtime images (`USER node`, `USER nginx`), `read_only: true` + `/tmp` `tmpfs` + `cap_drop: [ALL]` + `no-new-privileges:true`, internal network isolation (`mongo` and `backend` unexposed publicly), persistent `mongo_data` volume, `SIGTERM` graceful shutdown alignment (`stop_grace_period: 15s`, `init: true`), and `client/nginx.conf` WebSocket/REST/health proxy rules (balanced braces `11/11`).
+   - Verified `docker compose -f docker-compose.yml config --quiet` passes (`exit 0`) with valid synthetic env vars and fails fast (`exit 1`) reporting all 5 required variables when unset.
+   - Confirmed Docker CLI `29.9.2` and Docker Compose `v5.6.1` are installed, while Docker Desktop's Linux engine daemon (`//./pipe/dockerDesktopLinuxEngine`) is not running and `nginx` is not installed natively on this host; live local image builds, container startup, live health checks, live Nginx/Socket.IO proxying, persistent volume tests, and restart tests were therefore not executed locally.
+2. **GitHub Actions CI Workflow (`.github/workflows/ci.yml`)**:
+   - Configured triggers on pushes to `kajal-backend` and pull requests targeting `main`, with `concurrency` cancellation and minimal read-only permissions (`permissions: contents: read`). No automatic production deployment is configured.
+   - Added 4 non-duplicated jobs with explicit timeouts:
+     - **Backend Tests (Node 22 + MongoDB 7)** (`timeout-minutes: 15`): `mongo:7` service container with `mongosh` ping health check, npm cache keyed on `server/package-lock.json`, `npm ci --no-audit --no-fund`, and full `npm test` (17 suites).
+     - **Frontend Tests & Production Build** (`timeout-minutes: 10`): npm cache keyed on `client/package-lock.json`, `npm ci --no-audit --no-fund`, `npm test`, and reverse-proxy production build (`VITE_API_BASE_URL=/`, `VITE_SOCKET_URL=/`).
+     - **Docker Compose & Nginx Validation** (`timeout-minutes: 5`): verifies fail-fast rejection of missing Compose variables, validates `docker-compose.yml` using ephemeral `openssl rand` values (masked via `::add-mask::`, zero hardcoded secrets), and runs `nginx -t` inside `nginxinc/nginx-unprivileged:1.27-alpine` with `--add-host backend:127.0.0.1`.
+     - **Docker Image Build (`backend`, `frontend`)** (`timeout-minutes: 15`): matrix Buildx builds (`fail-fast: false`, `push: false`, `load: false`, BuildKit GHA caching) for `server/Dockerfile` and `client/Dockerfile` (with reverse-proxy `build-args`).
+3. **CI Security & Quality Controls**:
+   - Zero production secrets, zero hardcoded passwords or JWT secrets, minimal `contents: read` permissions, lockfile-enforced `npm ci` installs, and unchanged application auth/RBAC behavior.
+   - No repository secrets are required to run `.github/workflows/ci.yml`.
+4. **Documentation (`README.md`, `server/README.md`, `docs/context/06_PROGRESS_LOG.md`)**:
+   - Documented the GitHub Actions CI workflow, automated coverage, required configuration (none required; optional branch protection checks), Docker validation status, and updated stale `server/README.md` backend suite count (`15` → `17`).
+
+### Verification Commands & Results
+- **Backend Tests (`npm.cmd test` against isolated temporary `mongod` v9.0 instance)**: **17 suites, 856 assertions passed, 0 failed** (`exit 0`).
+- **Frontend Tests (`cd client; npm.cmd test`)**: **11 test files, 63 tests passed, 0 failed** (`exit 0`).
+- **Frontend Production Build (`cd client; VITE_API_BASE_URL=/ VITE_SOCKET_URL=/ npm.cmd run build`)**: **Passed** (`1706` modules transformed, `exit 0`; bundle secret scan found zero `VITE_API_KEY`, `X-API-Key`, `localStorage`, or `sessionStorage` references).
+- **CI Workflow YAML Validation (PyYAML)**: **Valid** (`jobs: backend, frontend, docker-compose, docker-build`).
+- **Docker Compose Config Validation**: **Passed (`exit 0`)** with synthetic env vars; **fail-fast verified (`exit 1`)** when required env vars are missing.
+- **Docker Image Builds & Live Container Checks**: **Not executed locally** because Docker Desktop Linux Engine is not running on this host (automated in GitHub Actions CI on `ubuntu-latest`).
+
+### Known Limitations & Remaining Items
+- Start Docker Desktop Linux Engine to execute live local `docker compose up -d --build`, container health checks, live `/api/` and `/socket.io/` proxy checks, `mongo_data` persistence across `down`/`up`, and `docker compose exec frontend nginx -t` (or verify CI execution on GitHub after pushing).
+- TLS termination is still external to `client/nginx.conf` (use a TLS-terminating proxy/LB with `TRUST_PROXY=2`, `CLIENT_URL=https://...`, and `COOKIE_SECURE=true`).
+- In `docker-compose.yml`, the `mongo` healthcheck uses `db.adminCommand('ping').ok` (exits non-zero when unreachable); wrapping it in `quit(db.adminCommand('ping').ok ? 0 : 1)` would additionally guard against a hypothetical `{ ok: 0 }` response.
+- Rate limits and Socket.IO broadcasts remain in-memory per process; multi-replica scaling requires Redis + Socket.IO Redis adapter.

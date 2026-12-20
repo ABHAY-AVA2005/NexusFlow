@@ -143,7 +143,7 @@ server/
 ├── scripts/
 │   └── loadTest.js                    # Bulk telemetry throughput & latency benchmark
 │
-└── tests/                             # 15 unit, integration, security & process E2E test suites
+└── tests/                             # 17 unit, integration, security & process E2E test suites
 ```
 
 ---
@@ -594,7 +594,7 @@ Emitted when a rule is `created`, `updated`, `activated`, `deactivated`, or `del
 
 ## 12. Integration Testing Instructions
 
-The backend test suite runs 15 unit, integration, security, and process-restart E2E test scripts sequentially (requiring MongoDB on `MONGODB_URI`):
+The backend test suite runs 17 unit, integration, security, and process-restart E2E test scripts sequentially (requiring MongoDB on `MONGODB_URI`):
 
 ### Run Command
 ```bash
@@ -602,7 +602,9 @@ The backend test suite runs 15 unit, integration, security, and process-restart 
 npm test
 ```
 
-Targeted scripts: `npm run test:rules`, `npm run test:security`, `npm run test:e2e`, `npm run test:phase1`, `npm run test:phase2`, `npm run test:phase3`, `npm run test:rest`, `npm run test:hydration`, and `npm run benchmark`.
+Targeted scripts: `npm run test:p0`, `npm run test:auth`, `npm run test:rules`, `npm run test:security`, `npm run test:e2e`, `npm run test:phase1`, `npm run test:phase2`, `npm run test:phase3`, `npm run test:rest`, `npm run test:hydration`, and `npm run benchmark`.
+
+In GitHub Actions (`.github/workflows/ci.yml`), this suite runs automatically on pushes to `kajal-backend` and pull requests targeting `main` using Node.js 22, reproducible `npm ci` installation, npm caching, and a `mongo:7` service container (`MONGODB_URI=mongodb://127.0.0.1:27017/nexusflow`). No repository secrets are required.
 
 ### Historical Socket.IO Suite Summary (`tests/socket.test.js`)
 1. **Test 1 — Client connection**: Confirms client connects and receives a valid socket ID.
