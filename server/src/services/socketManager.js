@@ -34,6 +34,77 @@ const DASHBOARD_ROOM = 'dashboard';
 const _emittedAlertIds = new Set();
 const MAX_TRACKED_ALERT_IDS = 1000;
 const _activeLimiters = new Set();
+const DEFAULT_REVOCATION_TTL_MS = 60 * 1000;
+const MAX_RECENT_REVOCATIONS = 10000;
+const _recentRevocations = new Map();
+const _activeRevocationTimers = new Set();
+
+const getPrincipalRoomKey = (auth) => {
+  if (!auth || !auth.authenticated || auth.revoked) {
+    return null;
+  }
+  if (auth.type === 'user' && auth.userId) {
+    return `user:${String(auth.userId).trim()}`;
+  }
+  if (auth.type === 'deviceKey' && auth.keyId) {
+    return `deviceKey:${String(auth.keyId).trim()}`;
+  }
+  return null;
+};
+
+const pruneExpiredRevocations = (nowMs = Date.now()) => {
+  let removed = 0;
+  for (const [key, entry] of _recentRevocations.entries()) {
+    if (!entry || entry.expiresAtMs <= nowMs) {
+      _recentRevocations.delete(key);
+      removed += 1;
+    }
+  }
+  return removed;
+};
+
+const recordPrincipalRevocation = (principalKey, ttlMs = DEFAULT_REVOCATION_TTL_MS) => {
+  if (!principalKey) return;
+  const nowMs = Date.now();
+  const safeTtlMs = Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : DEFAULT_REVOCATION_TTL_MS;
+
+  if (_recentRevocations.size >= MAX_RECENT_REVOCATIONS) {
+    pruneExpiredRevocations(nowMs);
+  }
+  // Delete first so re-insertion refreshes LRU order
+  _recentRevocations.delete(principalKey);
+  if (_recentRevocations.size >= MAX_RECENT_REVOCATIONS) {
+    const oldestKey = _recentRevocations.keys().next().value;
+    if (oldestKey !== undefined) {
+      _recentRevocations.delete(oldestKey);
+    }
+  }
+
+  _recentRevocations.set(principalKey, {
+    revokedAtNs: process.hrtime.bigint(),
+    expiresAtMs: nowMs + safeTtlMs
+  });
+};
+
+const wasRevokedSince = (principalKey, authStartedAtNs) => {
+  if (!principalKey || typeof authStartedAtNs !== 'bigint') {
+    return false;
+  }
+  const entry = _recentRevocations.get(principalKey);
+  if (!entry) {
+    return false;
+  }
+  if (entry.expiresAtMs <= Date.now()) {
+    _recentRevocations.delete(principalKey);
+    return false;
+  }
+  return entry.revokedAtNs >= authStartedAtNs;
+};
+
+const getRecentRevocationCount = (nowMs = Date.now()) => {
+  pruneExpiredRevocations(nowMs);
+  return _recentRevocations.size;
+};
 
 const getSocketClientKey = (socket) => {
   const auth = socket?.data?.auth;
@@ -287,9 +358,60 @@ const emitRuleStatus = (statusPayload) => {
   }
 };
 
+const disconnectRoomSockets = (roomName, reason = 'Unauthorized: session revoked.', ttlMs = DEFAULT_REVOCATION_TTL_MS) => {
+  if (!roomName) return 0;
+  // Record revocation even when no socket is currently in the room so mid-handshake sockets are rejected
+  recordPrincipalRevocation(roomName, ttlMs);
+
+  if (!_io) return 0;
+  const room = _io.sockets.adapter?.rooms?.get(roomName);
+  if (!room || room.size === 0) return 0;
+
+  let count = 0;
+  for (const socketId of Array.from(room)) {
+    const sock = _io.sockets.sockets.get(socketId);
+    if (!sock) continue;
+    sock.data.auth = {
+      authenticated: true,
+      type: 'revoked',
+      role: 'revoked',
+      revoked: true
+    };
+    sock.leave(DASHBOARD_ROOM);
+    sock.leave(roomName);
+    try {
+      sock.emit('auth:revoked', {
+        status: 'error',
+        code: 'SESSION_REVOKED',
+        message: reason
+      });
+    } catch (_) {}
+    sock.disconnect(true);
+    count += 1;
+  }
+  return count;
+};
+
+const disconnectUserSockets = (userId, reason = 'Unauthorized: user session revoked.', options = {}) => {
+  const cleanId = String(userId || '').trim();
+  if (!cleanId) return 0;
+  return disconnectRoomSockets(`user:${cleanId}`, reason, options.ttlMs);
+};
+
+const disconnectDeviceKeySockets = (keyId, reason = 'Unauthorized: device API key revoked.', options = {}) => {
+  const cleanId = String(keyId || '').trim();
+  if (!cleanId) return 0;
+  return disconnectRoomSockets(`deviceKey:${cleanId}`, reason, options.ttlMs);
+};
+
 const clearSocketState = () => {
   _io = null;
   _emittedAlertIds.clear();
+  _recentRevocations.clear();
+  for (const timer of _activeRevocationTimers) {
+    clearInterval(timer);
+  }
+  _activeRevocationTimers.clear();
   for (const limiter of _activeLimiters) {
     limiter.stop();
   }
@@ -325,12 +447,33 @@ const initializeSocket = (httpServer, options = {}) => {
   const rateLimiter = createSocketRateLimiter(options.rateLimit || {});
   _activeLimiters.add(rateLimiter);
 
+  const authFn = typeof options.authenticateSocket === 'function'
+    ? options.authenticateSocket
+    : authenticateSocket;
+  const revocationTtlMs = Number.isFinite(options.revocationTtlMs) && options.revocationTtlMs > 0
+    ? options.revocationTtlMs
+    : DEFAULT_REVOCATION_TTL_MS;
+  const revocationCleanupTimer = setInterval(() => {
+    pruneExpiredRevocations(Date.now());
+  }, Math.min(revocationTtlMs, 60000));
+  if (typeof revocationCleanupTimer.unref === 'function') {
+    revocationCleanupTimer.unref();
+  }
+  _activeRevocationTimers.add(revocationCleanupTimer);
+
   // Enforce authentication during Socket.IO handshake (JWT cookie/token, device API key, or legacy API_KEY)
   io.use(async (socket, next) => {
+    const authStartedAtNs = process.hrtime.bigint();
+    socket.data.authStartedAtNs = authStartedAtNs;
+
     try {
-      const authResult = await authenticateSocket(socket);
+      const authResult = await authFn(socket);
       if (!authResult.ok) {
         return next(new Error(authResult.error || 'Unauthorized: authentication failed.'));
+      }
+      const principalKey = getPrincipalRoomKey(authResult.principal);
+      if (wasRevokedSince(principalKey, authStartedAtNs)) {
+        return next(new Error('Unauthorized: session or device API key has been revoked.'));
       }
       socket.data.auth = authResult.principal;
       return next();
@@ -346,6 +489,8 @@ const initializeSocket = (httpServer, options = {}) => {
     try {
       return await originalClose(...args);
     } finally {
+      clearInterval(revocationCleanupTimer);
+      _activeRevocationTimers.delete(revocationCleanupTimer);
       rateLimiter.stop();
       _activeLimiters.delete(rateLimiter);
       if (_io === io) {
@@ -357,6 +502,27 @@ const initializeSocket = (httpServer, options = {}) => {
   // Register connection-level event handlers.
   io.on('connection', (socket) => {
     const connAuth = socket.data?.auth;
+    const principalKey = getPrincipalRoomKey(connAuth);
+
+    // Re-check revocation barrier before joining DASHBOARD_ROOM or principal rooms
+    if (connAuth?.revoked || wasRevokedSince(principalKey, socket.data?.authStartedAtNs)) {
+      socket.data.auth = {
+        authenticated: true,
+        type: 'revoked',
+        role: 'revoked',
+        revoked: true
+      };
+      try {
+        socket.emit('auth:revoked', {
+          status: 'error',
+          code: 'SESSION_REVOKED',
+          message: 'Unauthorized: session or device API key has been revoked.'
+        });
+      } catch (_) {}
+      socket.disconnect(true);
+      return;
+    }
+
     const isDashboardClient = connAuth?.authenticated
       ? ['admin', 'operator', 'viewer'].includes(connAuth.role)
       : (!config.authRequired && (process.env.NODE_ENV || config.nodeEnv) !== 'production');
@@ -365,8 +531,16 @@ const initializeSocket = (httpServer, options = {}) => {
       socket.join(DASHBOARD_ROOM);
     }
 
-    // Rate-limit arbitrary non-telemetry inbound client events to stop event floods
+    if (principalKey) {
+      socket.join(principalKey);
+    }
+
+    // Reject revoked sockets and rate-limit arbitrary non-telemetry inbound client events
     socket.use(([eventName], next) => {
+      if (socket.data?.auth?.revoked) {
+        socket.disconnect(true);
+        return next(new Error('Unauthorized: session or device API key has been revoked.'));
+      }
       if (eventName === 'telemetry:send') {
         return next();
       }
@@ -406,8 +580,23 @@ const initializeSocket = (httpServer, options = {}) => {
         return;
       }
 
-      // --- Step 0b: RBAC Check for Authenticated Sockets ---
+      // --- Step 0b: RBAC & Revocation Check for Authenticated Sockets ---
       const socketAuth = socket.data?.auth;
+      if (socketAuth && socketAuth.revoked) {
+        const revokedMsg = 'Unauthorized: session or device API key has been revoked.';
+        socket.emit('telemetry:error', {
+          status: 'error',
+          code: 'SESSION_REVOKED',
+          message: revokedMsg
+        });
+        ack({
+          status: 'error',
+          code: 'SESSION_REVOKED',
+          message: revokedMsg
+        });
+        socket.disconnect(true);
+        return;
+      }
       if (socketAuth && socketAuth.authenticated && !['admin', 'operator', 'device'].includes(socketAuth.role)) {
         const forbiddenMsg = 'Forbidden: insufficient permissions to ingest telemetry.';
         socket.emit('telemetry:error', {
@@ -466,10 +655,26 @@ const initializeSocket = (httpServer, options = {}) => {
           : savedRecord;
 
         // Publish to central reactive stream only after successful persistence
+        // (Preserves telemetry and alert processing integrity even if sender was revoked mid-flight)
         try {
           publishTelemetry(plainRecord);
         } catch (streamError) {
           console.error(`[Socket.IO] Failed to publish telemetry to stream for socket ${socket.id}:`, streamError.message);
+        }
+
+        // Re-check revocation after async DB write so a mid-flight revoked socket cannot
+        // emit subsequent socket broadcasts or receive a success acknowledgement.
+        if (socket.data?.auth?.revoked) {
+          const revokedMsg = 'Unauthorized: session or device API key has been revoked.';
+          try {
+            ack({
+              status: 'error',
+              code: 'SESSION_REVOKED',
+              message: revokedMsg
+            });
+          } catch (_) {}
+          socket.disconnect(true);
+          return;
         }
 
         // Build a clean response payload (matches the REST controller shape).
@@ -535,6 +740,10 @@ module.exports = {
   emitAlert,
   emitRuleExecution,
   emitRuleStatus,
+  disconnectUserSockets,
+  disconnectDeviceKeySockets,
+  getRecentRevocationCount,
+  pruneExpiredRevocations,
   getIO,
   clearSocketState
 };

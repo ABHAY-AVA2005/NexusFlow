@@ -258,6 +258,14 @@ const resolvePrincipalFromCredentials = async ({ jwtToken, cookieToken, apiKey, 
       return { error: 'Unauthorized: user account is inactive or no longer exists.' };
     }
 
+    const currentTokenVersion = Number.isInteger(user.tokenVersion) ? user.tokenVersion : 0;
+    const claimTokenVersion = claims.tv === undefined
+      ? 0
+      : (Number.isInteger(claims.tv) ? claims.tv : -1);
+    if (claimTokenVersion !== currentTokenVersion) {
+      return { error: 'Unauthorized: authentication token has been revoked.' };
+    }
+
     return {
       principal: {
         authenticated: true,
@@ -309,6 +317,14 @@ const resolvePrincipalFromCredentials = async ({ jwtToken, cookieToken, apiKey, 
     const user = await User.findById(claims.sub).lean();
     if (!user || !user.active) {
       return { error: 'Unauthorized: user account is inactive or no longer exists.' };
+    }
+
+    const currentTokenVersion = Number.isInteger(user.tokenVersion) ? user.tokenVersion : 0;
+    const claimTokenVersion = claims.tv === undefined
+      ? 0
+      : (Number.isInteger(claims.tv) ? claims.tv : -1);
+    if (claimTokenVersion !== currentTokenVersion) {
+      return { error: 'Unauthorized: authentication token has been revoked.' };
     }
 
     return {

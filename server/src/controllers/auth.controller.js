@@ -81,7 +81,8 @@ const login = async (req, res, next) => {
       sub: String(user._id),
       username: user.username,
       email: user.email,
-      role: user.role
+      role: user.role,
+      tv: Number.isInteger(user.tokenVersion) ? user.tokenVersion : 0
     });
 
     res.cookie(config.authCookieName, token, buildCookieOptions());

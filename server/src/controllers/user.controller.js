@@ -10,6 +10,7 @@ const mongoose = require('mongoose');
 const User = require('../models/user.model');
 const { ALLOWED_ROLES } = require('../models/user.model');
 const { hashPassword } = require('../services/auth.service');
+const { disconnectUserSockets } = require('../services/socketManager');
 
 /**
  * Lists all users (admin only).
@@ -154,6 +155,11 @@ const updateUser = async (req, res, next) => {
       }
     }
 
+    const previousRole = user.role;
+    const previousActive = user.active;
+    let shouldRevokeSockets = false;
+    let revocationReason = 'Unauthorized: user session revoked.';
+
     if (body.role !== undefined) {
       const nextRole = String(body.role).trim().toLowerCase();
       if (!ALLOWED_ROLES.includes(nextRole)) {
@@ -161,6 +167,10 @@ const updateUser = async (req, res, next) => {
           status: 'error',
           message: `Invalid role "${nextRole}". Allowed: ${ALLOWED_ROLES.join(', ')}.`
         });
+      }
+      if (nextRole !== previousRole) {
+        shouldRevokeSockets = true;
+        revocationReason = 'Unauthorized: user role changed; please reconnect.';
       }
       user.role = nextRole;
     }
@@ -172,12 +182,19 @@ const updateUser = async (req, res, next) => {
           message: 'active must be a boolean.'
         });
       }
+      if (body.active === false && previousActive !== false) {
+        shouldRevokeSockets = true;
+        revocationReason = 'Unauthorized: user account has been disabled.';
+      }
       user.active = body.active;
     }
 
     if (body.password !== undefined) {
       try {
         user.passwordHash = await hashPassword(body.password);
+        user.tokenVersion = (Number.isInteger(user.tokenVersion) ? user.tokenVersion : 0) + 1;
+        shouldRevokeSockets = true;
+        revocationReason = 'Unauthorized: password was reset; please sign in again.';
       } catch (pwErr) {
         return res.status(400).json({
           status: 'error',
@@ -187,6 +204,10 @@ const updateUser = async (req, res, next) => {
     }
 
     const saved = await user.save();
+
+    if (shouldRevokeSockets) {
+      disconnectUserSockets(String(saved._id), revocationReason);
+    }
 
     return res.status(200).json({
       status: 'success',

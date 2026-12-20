@@ -9,6 +9,7 @@
 
 const DeviceKey = require('../models/deviceKey.model');
 const { generateDeviceApiKey } = require('../services/auth.service');
+const { disconnectDeviceKeySockets } = require('../services/socketManager');
 
 /**
  * Lists all device API keys (metadata and scope only, never hashes).
@@ -147,6 +148,8 @@ const revokeDeviceKey = async (req, res, next) => {
     doc.active = false;
     await doc.save();
 
+    disconnectDeviceKeySockets(keyId, `Unauthorized: device key "${keyId}" has been revoked.`);
+
     return res.status(200).json({
       status: 'success',
       message: `Device key "${keyId}" revoked successfully.`,
@@ -180,6 +183,8 @@ const deleteDeviceKey = async (req, res, next) => {
         message: `Device key "${keyId}" not found.`
       });
     }
+
+    disconnectDeviceKeySockets(keyId, `Unauthorized: device key "${keyId}" has been deleted.`);
 
     return res.status(200).json({
       status: 'success',

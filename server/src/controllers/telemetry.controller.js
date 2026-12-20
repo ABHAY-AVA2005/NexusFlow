@@ -106,6 +106,22 @@ const createBulkTelemetry = async (req, res, next) => {
       });
     }
 
+    const rawSkipStream = req.query.skipStream;
+    const skipStream = Array.isArray(rawSkipStream)
+      ? rawSkipStream.some((val) => String(val).trim().toLowerCase() === 'true')
+      : String(rawSkipStream ?? '').trim().toLowerCase() === 'true';
+
+    if (
+      skipStream &&
+      req.auth &&
+      (req.auth.type === 'deviceKey' || req.auth.role === 'device')
+    ) {
+      return res.status(403).json({
+        status: 'error',
+        message: 'Forbidden: device principals are not permitted to use skipStream=true.'
+      });
+    }
+
     const useBuffered =
       req.query.buffered === 'true' ||
       Boolean(req.body && typeof req.body === 'object' && !Array.isArray(req.body) && req.body.buffered === true);
@@ -129,7 +145,6 @@ const createBulkTelemetry = async (req, res, next) => {
     const chunkSize = config.telemetryBatchSize;
     let insertedCount = 0;
     let batchCount = 0;
-    const skipStream = req.query.skipStream === 'true';
 
     for (let i = 0; i < records.length; i += chunkSize) {
       const chunk = records.slice(i, i + chunkSize);

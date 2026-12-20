@@ -9,6 +9,9 @@
  * @module services/webhookNotifier.service
  */
 
+const dns = require('dns');
+const http = require('http');
+const https = require('https');
 const net = require('net');
 const config = require('../config/env');
 const {
@@ -22,36 +25,129 @@ const defaultSleep = (ms) => new Promise((resolve) => {
   if (typeof timer.unref === 'function') timer.unref();
 });
 
+const parseIpv4Octets = (addr) => {
+  const parts = String(addr || '').split('.');
+  if (parts.length !== 4) return null;
+  const octets = parts.map((p) => (/^\d+$/.test(p) ? Number(p) : -1));
+  if (octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return null;
+  }
+  return octets;
+};
+
+const isPrivateIpv4 = (a, b) => {
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT (RFC 6598)
+  if (a === 169 && b === 254) return true; // Link-local & cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true; // RFC 1918
+  if (a === 192 && b === 168) return true; // RFC 1918
+  if (a >= 224) return true; // Multicast & reserved
+  return false;
+};
+
+const expandIpv6Hextets = (addr) => {
+  let clean = String(addr || '').toLowerCase();
+  const zoneIdx = clean.indexOf('%');
+  if (zoneIdx !== -1) {
+    clean = clean.slice(0, zoneIdx);
+  }
+
+  // Handle trailing dotted-quad IPv4 syntax (e.g. ::ffff:169.254.169.254)
+  const lastColon = clean.lastIndexOf(':');
+  if (lastColon !== -1 && clean.slice(lastColon + 1).includes('.')) {
+    const octets = parseIpv4Octets(clean.slice(lastColon + 1));
+    if (!octets) return null;
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    clean = `${clean.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const doubleColonParts = clean.split('::');
+  if (doubleColonParts.length > 2) return null;
+
+  const parseGroups = (segment) => {
+    if (!segment) return [];
+    const groups = segment.split(':');
+    const values = [];
+    for (const g of groups) {
+      if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
+      values.push(parseInt(g, 16));
+    }
+    return values;
+  };
+
+  let hextets;
+  if (doubleColonParts.length === 2) {
+    const left = parseGroups(doubleColonParts[0]);
+    const right = parseGroups(doubleColonParts[1]);
+    if (!left || !right) return null;
+    const missing = 8 - (left.length + right.length);
+    if (missing < 1) return null;
+    hextets = [...left, ...new Array(missing).fill(0), ...right];
+  } else {
+    hextets = parseGroups(clean);
+    if (!hextets || hextets.length !== 8) return null;
+  }
+
+  return hextets;
+};
+
+const isPrivateIpv6 = (addr) => {
+  const h = expandIpv6Hextets(addr);
+  if (!h) return true;
+
+  // Unspecified (::) and loopback (::1)
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0 && h[6] === 0) {
+    if (h[7] === 0 || h[7] === 1) return true;
+  }
+
+  // IPv4-mapped (::ffff:0:0/96) and deprecated IPv4-compatible (::/96)
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && (h[5] === 0xffff || h[5] === 0)) {
+    return isPrivateIpv4(h[6] >> 8, h[6] & 0xff);
+  }
+
+  // NAT64 well-known prefix (64:ff9b::/96)
+  if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
+    return isPrivateIpv4(h[6] >> 8, h[6] & 0xff);
+  }
+
+  // 6to4 (2002::/16) embedding IPv4 address
+  if (h[0] === 0x2002) {
+    return isPrivateIpv4(h[1] >> 8, h[1] & 0xff);
+  }
+
+  // Unique local (fc00::/7), link-local (fe80::/10), multicast (ff00::/8)
+  if ((h[0] & 0xfe00) === 0xfc00) return true;
+  if ((h[0] & 0xffc0) === 0xfe80) return true;
+  if ((h[0] & 0xff00) === 0xff00) return true;
+
+  return false;
+};
+
 const isPrivateOrMetadataHost = (hostname) => {
-  const cleanHost = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  const withoutBrackets = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const zoneIdx = withoutBrackets.indexOf('%');
+  const withoutZone = zoneIdx === -1 ? withoutBrackets : withoutBrackets.slice(0, zoneIdx);
+  const cleanHost = withoutZone.replace(/\.+$/, '');
   if (!cleanHost) return true;
 
   if (
     cleanHost === 'localhost' ||
     cleanHost.endsWith('.localhost') ||
     cleanHost === 'metadata.google.internal' ||
-    cleanHost === 'metadata'
+    cleanHost === 'metadata' ||
+    cleanHost === 'metadata.internal'
   ) {
     return true;
   }
 
   const ipVersion = net.isIP(cleanHost);
   if (ipVersion === 4) {
-    const parts = cleanHost.split('.').map(Number);
-    const [a, b] = parts;
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true; // Cloud metadata / link-local
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
-  } else if (ipVersion === 6) {
-    if (cleanHost === '::' || cleanHost === '::1') return true;
-    if (cleanHost.startsWith('fe80:') || cleanHost.startsWith('fc') || cleanHost.startsWith('fd')) {
-      return true;
-    }
-    if (cleanHost.startsWith('::ffff:')) {
-      return isPrivateOrMetadataHost(cleanHost.slice(7));
-    }
+    const octets = parseIpv4Octets(cleanHost);
+    return !octets || isPrivateIpv4(octets[0], octets[1]);
+  }
+  if (ipVersion === 6) {
+    return isPrivateIpv6(cleanHost);
   }
 
   return false;
@@ -88,6 +184,79 @@ const parseTrustedWebhookUrl = (rawUrl, options = {}) => {
   }
 };
 
+/**
+ * Validates a webhook URL including DNS resolution so domain names resolving
+ * to loopback, private, link-local, or cloud metadata addresses are blocked.
+ * Returns a pinned IP address to prevent DNS rebinding (TOCTOU) during connect.
+ *
+ * @param {string} rawUrl
+ * @param {object} [options={}]
+ * @returns {Promise<{ ok: boolean, url?: URL, pinnedAddress?: { address: string, family: number }|null, reason?: string }>}
+ */
+const resolveAndValidateWebhookUrl = async (rawUrl, options = {}) => {
+  const parsed = parseTrustedWebhookUrl(rawUrl, options);
+  if (!parsed) {
+    return { ok: false, reason: 'Invalid or untrusted webhook URL configuration.' };
+  }
+
+  const allowPrivate = options.allowPrivate !== undefined
+    ? Boolean(options.allowPrivate)
+    : config.alertWebhookAllowPrivate;
+
+  if (allowPrivate) {
+    return { ok: true, url: parsed, pinnedAddress: null };
+  }
+
+  const rawHostname = parsed.hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  const literalFamily = net.isIP(rawHostname);
+  if (literalFamily !== 0) {
+    if (isPrivateOrMetadataHost(rawHostname)) {
+      return { ok: false, reason: 'Webhook target resolves to a blocked private or metadata IP address.' };
+    }
+    return {
+      ok: true,
+      url: parsed,
+      pinnedAddress: { address: rawHostname, family: literalFamily }
+    };
+  }
+
+  const lookupFn = typeof options.dnsLookup === 'function'
+    ? options.dnsLookup
+    : (host, opts) => dns.promises.lookup(host, opts);
+
+  let records;
+  try {
+    records = await lookupFn(rawHostname, { all: true, verbatim: true });
+  } catch (_) {
+    return { ok: false, reason: 'Unable to resolve webhook hostname.' };
+  }
+
+  const list = Array.isArray(records) ? records : (records ? [records] : []);
+  if (list.length === 0) {
+    return { ok: false, reason: 'Webhook hostname resolved to no IP addresses.' };
+  }
+
+  for (const record of list) {
+    const addr = record && typeof record.address === 'string' ? record.address : '';
+    if (!addr || net.isIP(addr) === 0 || isPrivateOrMetadataHost(addr)) {
+      return {
+        ok: false,
+        reason: 'Webhook hostname resolved to a blocked private, loopback, link-local, or metadata address.'
+      };
+    }
+  }
+
+  const chosen = list[0];
+  return {
+    ok: true,
+    url: parsed,
+    pinnedAddress: {
+      address: chosen.address,
+      family: chosen.family || net.isIP(chosen.address)
+    }
+  };
+};
+
 const isRetryableStatus = (status) => {
   return status === 408 || status === 429 || (status >= 500 && status <= 599);
 };
@@ -110,45 +279,109 @@ const buildWebhookPayload = (alert) => ({
   timestamp: alert.createdAt ? new Date(alert.createdAt).toISOString() : new Date().toISOString()
 });
 
-const defaultHttpClient = async (url, { body, timeoutMs }) => {
-  const controller = new AbortController();
-  const timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);
-  if (typeof timeoutHandle.unref === 'function') timeoutHandle.unref();
+const defaultHttpClient = async (url, { body, timeoutMs, pinnedAddress = null }) => {
+  const parsed = new URL(url);
+  const transport = parsed.protocol === 'https:' ? https : http;
+  const serialized = JSON.stringify(body);
+  const rawHostname = parsed.hostname.replace(/^\[|\]$/g, '');
 
-  try {
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'User-Agent': 'NexusFlow-Alert-Webhook/1.0'
-      },
-      body: JSON.stringify(body),
-      redirect: 'error',
-      signal: controller.signal
-    });
-    return { ok: response.ok, status: response.status };
-  } finally {
-    clearTimeout(timeoutHandle);
+  const reqOptions = {
+    protocol: parsed.protocol,
+    hostname: rawHostname,
+    port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
+    path: `${parsed.pathname}${parsed.search}`,
+    method: 'POST',
+    headers: {
+      Host: parsed.host,
+      'Content-Type': 'application/json',
+      'Content-Length': Buffer.byteLength(serialized),
+      'User-Agent': 'NexusFlow-Alert-Webhook/1.0'
+    }
+  };
+
+  if (parsed.protocol === 'https:' && net.isIP(rawHostname) === 0) {
+    reqOptions.servername = rawHostname;
   }
+
+  if (pinnedAddress && pinnedAddress.address) {
+    const pinnedFamily = pinnedAddress.family || net.isIP(pinnedAddress.address);
+    reqOptions.lookup = (_hostname, lookupOpts, callback) => {
+      if (lookupOpts && lookupOpts.all) {
+        callback(null, [{ address: pinnedAddress.address, family: pinnedFamily }]);
+        return;
+      }
+      callback(null, pinnedAddress.address, pinnedFamily);
+    };
+  }
+
+  return new Promise((resolve, reject) => {
+    const req = transport.request(reqOptions, (response) => {
+      const status = response.statusCode || 0;
+      response.resume();
+
+      // Reject redirects to prevent open-redirect SSRF bypass (matches fetch redirect: 'error')
+      if (status >= 300 && status < 400) {
+        reject(new Error(`Webhook redirect blocked (HTTP ${status})`));
+        return;
+      }
+
+      resolve({
+        ok: status >= 200 && status < 300,
+        status
+      });
+    });
+
+    req.setTimeout(timeoutMs, () => {
+      const abortErr = new Error(`Webhook request timed out after ${timeoutMs}ms`);
+      abortErr.name = 'AbortError';
+      req.destroy(abortErr);
+    });
+
+    req.on('error', reject);
+    req.write(serialized);
+    req.end();
+  });
 };
 
 /**
  * Sends a single webhook notification with exponential backoff retries.
  */
 const deliverToSingleWebhook = async (alert, targetUrl, options = {}) => {
-  const parsedUrl = parseTrustedWebhookUrl(targetUrl, options);
   const safeDest = sanitizeDestination(targetUrl);
+  const usingCustomHttpClient = typeof options.httpClient === 'function';
+  const hasCustomDnsLookup = typeof options.dnsLookup === 'function';
 
-  if (!parsedUrl) {
-    await recordDeliveryAttempt({
-      alertId: alert._id || alert.id,
-      channel: 'webhook',
-      attempt: 1,
-      status: 'failed',
-      destination: safeDest || '[invalid-url]',
-      errorMessage: 'Invalid or untrusted webhook URL configuration.'
-    });
-    return { destination: safeDest, delivered: false, attempts: 1, httpStatus: null };
+  let parsedUrl;
+  let pinnedAddress = null;
+
+  if (!usingCustomHttpClient || hasCustomDnsLookup) {
+    const validation = await resolveAndValidateWebhookUrl(targetUrl, options);
+    if (!validation.ok) {
+      await recordDeliveryAttempt({
+        alertId: alert._id || alert.id,
+        channel: 'webhook',
+        attempt: 1,
+        status: 'failed',
+        destination: safeDest || '[invalid-url]',
+        errorMessage: validation.reason
+      });
+      return { destination: safeDest, delivered: false, attempts: 1, httpStatus: null };
+    }
+    parsedUrl = validation.url;
+    pinnedAddress = validation.pinnedAddress;
+  } else {
+    parsedUrl = parseTrustedWebhookUrl(targetUrl, options);
+    if (!parsedUrl) {
+      await recordDeliveryAttempt({
+        alertId: alert._id || alert.id,
+        channel: 'webhook',
+        attempt: 1,
+        status: 'failed',
+        destination: safeDest || '[invalid-url]',
+        errorMessage: 'Invalid or untrusted webhook URL configuration.'
+      });
+      return { destination: safeDest, delivered: false, attempts: 1, httpStatus: null };
+    }
   }
 
   const maxRetries = Number.isInteger(options.maxRetries)
@@ -160,7 +393,7 @@ const deliverToSingleWebhook = async (alert, targetUrl, options = {}) => {
   const timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
     ? options.timeoutMs
     : config.alertWebhookTimeoutMs;
-  const httpClient = typeof options.httpClient === 'function' ? options.httpClient : defaultHttpClient;
+  const httpClient = usingCustomHttpClient ? options.httpClient : defaultHttpClient;
   const sleep = typeof options.sleepFn === 'function' ? options.sleepFn : defaultSleep;
 
   const payload = buildWebhookPayload(alert);
@@ -173,7 +406,7 @@ const deliverToSingleWebhook = async (alert, targetUrl, options = {}) => {
     let retryable = false;
 
     try {
-      const res = await httpClient(parsedUrl.toString(), { body: payload, timeoutMs });
+      const res = await httpClient(parsedUrl.toString(), { body: payload, timeoutMs, pinnedAddress });
       httpStatus = res && typeof res.status === 'number' ? res.status : null;
       lastHttpStatus = httpStatus;
 
@@ -256,5 +489,7 @@ module.exports = {
   sendWebhookNotifications,
   deliverToSingleWebhook,
   parseTrustedWebhookUrl,
+  resolveAndValidateWebhookUrl,
+  isPrivateOrMetadataHost,
   buildWebhookPayload
 };
