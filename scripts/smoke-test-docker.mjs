@@ -396,23 +396,63 @@ const probeSocketIoWebSocket = ({ cookieHeader = '', timeoutMs = 15000 }) => {
   });
 };
 
+const formatPortBinding = (containerPort, binding) => {
+  const hostIp = String(binding.HostIp || '').trim();
+  const hostPort = String(binding.HostPort || '').trim();
+  if (!hostIp && !hostPort) {
+    return `${containerPort} -> <ephemeral host port>`;
+  }
+  return `${containerPort} -> ${hostIp || '0.0.0.0'}:${hostPort || '<ephemeral>'}`;
+};
+
+const collectPublishedBindings = (portMap) => {
+  if (!portMap || typeof portMap !== 'object' || Array.isArray(portMap)) {
+    return [];
+  }
+  const published = [];
+  for (const [containerPort, bindings] of Object.entries(portMap)) {
+    if (!Array.isArray(bindings) || bindings.length === 0) {
+      continue;
+    }
+    for (const binding of bindings) {
+      if (binding && typeof binding === 'object' && !Array.isArray(binding)) {
+        published.push(formatPortBinding(containerPort, binding));
+      }
+    }
+  }
+  return published;
+};
+
+/**
+ * Extracts actual published host port bindings from a `docker inspect` object.
+ * Treats absent, null, or empty binding lists as unpublished so exposed-only
+ * internal ports never trigger false positives.
+ */
+export const getPublishedHostPorts = (inspect) => {
+  const hostBindings = collectPublishedBindings(inspect?.HostConfig?.PortBindings);
+  const activeBindings = collectPublishedBindings(inspect?.NetworkSettings?.Ports);
+  return Array.from(new Set([...hostBindings, ...activeBindings]));
+};
+
+export const assertNoPublishedPorts = (svc, inspect) => {
+  const published = getPublishedHostPorts(inspect);
+  assert.equal(
+    published.length,
+    0,
+    `Security violation: ${svc} must NOT be published to host (found: ${published.join(', ')})`
+  );
+};
+
 const verifyContainerSecurity = () => {
   console.log('\n[3/9] Verifying container security posture and internal network isolation...');
 
-  // Verify mongo & backend are NOT published on host ports
+  // Verify mongo & backend are NOT published on host ports using authoritative
+  // `docker inspect` data rather than `docker compose port` (newer Compose CLIs
+  // can emit "invalid IP:0" for exposed-only ports with no host mapping).
   for (const [svc, port] of [['mongo', '27017'], ['backend', '5000']]) {
-    const portRes = runCmd('docker', composeArgs('port', svc, port), { allowFail: true, timeout: 15000 });
-    assert.equal(
-      portRes.stdout.trim(),
-      '',
-      `Security violation: ${svc}:${port} must NOT be published to host (got: ${portRes.stdout.trim()})`
-    );
-
     const id = getServiceContainerId(svc);
     const inspect = JSON.parse(runCmd('docker', ['inspect', id], { timeout: 15000 }).stdout)[0];
-    const portBindings = inspect?.HostConfig?.PortBindings || {};
-    const boundEntries = Object.values(portBindings).flat().filter(Boolean);
-    assert.equal(boundEntries.length, 0, `Security violation: ${svc} has host PortBindings.`);
+    assertNoPublishedPorts(svc, inspect);
     const secOpts = inspect?.HostConfig?.SecurityOpt || [];
     assert.ok(
       secOpts.some((opt) => String(opt).includes('no-new-privileges')),
@@ -840,4 +880,7 @@ const main = async () => {
   }
 };
 
-main();
+const isDirectExecution = process.argv[1] && path.resolve(process.argv[1]) === __filename;
+if (isDirectExecution) {
+  main();
+}
