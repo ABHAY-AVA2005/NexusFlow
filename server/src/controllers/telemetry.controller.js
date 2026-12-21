@@ -127,7 +127,24 @@ const createBulkTelemetry = async (req, res, next) => {
       Boolean(req.body && typeof req.body === 'object' && !Array.isArray(req.body) && req.body.buffered === true);
 
     if (useBuffered) {
-      telemetryBatcher.enqueueMany(records);
+      try {
+        telemetryBatcher.enqueueMany(records);
+      } catch (enqueueErr) {
+        if (enqueueErr && enqueueErr.code === 'BATCHER_OVERLOADED') {
+          res.setHeader('Retry-After', String(enqueueErr.retryAfterSeconds || 1));
+          return res.status(503).json({
+            status: 'error',
+            code: 'BATCHER_OVERLOADED',
+            message: 'Telemetry buffer is temporarily full. Please retry shortly.',
+            data: {
+              requestedCount: enqueueErr.requestedCount,
+              availableCapacity: enqueueErr.availableCapacity,
+              maxPending: enqueueErr.maxPending
+            }
+          });
+        }
+        throw enqueueErr;
+      }
       return res.status(202).json({
         status: 'accepted',
         message: 'Bulk telemetry queued into RxJS batch processor.',

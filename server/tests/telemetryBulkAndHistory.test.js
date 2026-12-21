@@ -197,6 +197,86 @@ async function runTests() {
     const persistedBuffered = await Telemetry.findOne({ 'metadata.deviceId': 'test-phase2-dev-4' }).lean();
     assert(persistedBuffered !== null && persistedBuffered.temperature === 71.0, 'Buffered record persisted to MongoDB after flush');
 
+    // Verify MongoDB Time-Series _id reconciliation lookup works cleanly
+    const foundById = await Telemetry.find({ _id: { $in: [persistedBuffered._id] } }, { _id: 1 }).lean();
+    assert(foundById.length === 1 && String(foundById[0]._id) === String(persistedBuffered._id), 'Time-Series collection supports _id lookup for ambiguous-write reconciliation');
+
+    // ----------------------------------------------------
+    // 4b. POST /api/telemetry/bulk?buffered=true overload (HTTP 503)
+    // ----------------------------------------------------
+    console.log('\nTest 4b: Buffered bulk overload rejection (HTTP 503)');
+    const origConfig = telemetryBatcher.getConfig();
+    let releaseHold;
+    const holdGate = new Promise((resolve) => { releaseHold = resolve; });
+    telemetryBatcher.configure({
+      batchSize: 1,
+      maxPending: 2,
+      flushIntervalMs: 5000,
+      persistFn: async (items) => {
+        await holdGate;
+        return Telemetry.insertMany(items, { ordered: false });
+      }
+    });
+
+    try {
+      const fillRes = await fetch(`${baseUrl}/api/telemetry/bulk?buffered=true`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify([
+          {
+            deviceId: 'test-phase2-overload-1',
+            deviceType: 'temp-sensor',
+            location: 'plant-d',
+            temperature: 50,
+            pressure: 100,
+            vibration: 0.01
+          },
+          {
+            deviceId: 'test-phase2-overload-2',
+            deviceType: 'temp-sensor',
+            location: 'plant-d',
+            temperature: 51,
+            pressure: 100,
+            vibration: 0.01
+          }
+        ])
+      });
+      assert(fillRes.status === 202, 'Filling buffer up to maxPending=2 returns HTTP 202');
+
+      const overflowRes = await fetch(`${baseUrl}/api/telemetry/bulk?buffered=true`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify([
+          {
+            deviceId: 'test-phase2-overload-3',
+            deviceType: 'temp-sensor',
+            location: 'plant-d',
+            temperature: 52,
+            pressure: 100,
+            vibration: 0.01
+          }
+        ])
+      });
+      const overflowBody = await overflowRes.json();
+      assert(overflowRes.status === 503, 'Overloaded buffered request returns HTTP 503');
+      assert(overflowRes.headers.get('retry-after') === '1', 'HTTP 503 includes Retry-After: 1');
+      assert(overflowBody.code === 'BATCHER_OVERLOADED', 'HTTP 503 reports code BATCHER_OVERLOADED');
+
+      const rejectedCount = await Telemetry.countDocuments({ 'metadata.deviceId': 'test-phase2-overload-3' });
+      assert(rejectedCount === 0, 'Rejected overload record was never persisted');
+    } finally {
+      releaseHold();
+      await telemetryBatcher.flush();
+      telemetryBatcher.configure({
+        batchSize: origConfig.batchSize,
+        flushIntervalMs: origConfig.flushIntervalMs,
+        maxPending: origConfig.maxPending,
+        maxRetries: origConfig.maxRetries,
+        retryBackoffMs: origConfig.retryBackoffMs,
+        persistFn: async (items, opts) => Telemetry.insertMany(items, { ordered: opts?.ordered === true })
+      });
+    }
+
     // ----------------------------------------------------
     // 5. GET /api/telemetry (Filters, Sorting & Pagination)
     // ----------------------------------------------------

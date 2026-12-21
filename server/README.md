@@ -209,6 +209,9 @@ All environment variables are loaded in `src/config/env.js`.
 | `TELEMETRY_BULK_MAX_ITEMS` | Number | `5000` | Maximum items allowed in `/api/telemetry/bulk` |
 | `TELEMETRY_BATCH_SIZE` | Number | `500` | Chunk / RxJS buffer batch size |
 | `TELEMETRY_BATCH_INTERVAL_MS` | Number | `100` | RxJS batcher flush interval in milliseconds |
+| `TELEMETRY_BATCH_MAX_PENDING` | Number | `25000` | Max combined pending + queued + in-flight records before atomic `503` overload rejection |
+| `TELEMETRY_BATCH_MAX_RETRIES` | Number | `2` | Max retry attempts for transient/reconciled batch write failures |
+| `TELEMETRY_BATCH_RETRY_BACKOFF_MS` | Number | `100` | Base exponential retry backoff delay in milliseconds |
 | `ALERT_COOLDOWN_MS` | Number | `0` (`60000` in `production`) | Duplicate-alert cooldown window per `(graphId, deviceId, field)` in ms (`0` disables default cooldown) |
 | `ALERT_WEBHOOK_URLS` | String | *(empty)* | Comma-separated trusted HTTP/HTTPS webhook destinations |
 | `ALERT_WEBHOOK_ALLOW_PRIVATE` | Boolean | `false` | Permit private/localhost webhooks when explicitly set `true` |
@@ -401,7 +404,7 @@ curl -X POST http://localhost:5000/api/telemetry \
 ### Additional Implemented Endpoints
 
 #### Bulk & Historical Telemetry (`/api/telemetry`)
-- `POST /api/telemetry/bulk` — Accepts a JSON array or `{ "records": [...] }` (up to `TELEMETRY_BULK_MAX_ITEMS`). Supports `?partial=true`, `?skipStream=true`, and `?buffered=true` (`202 Accepted` via RxJS `telemetryBatcher`).
+- `POST /api/telemetry/bulk` — Accepts a JSON array or `{ "records": [...] }` (up to `TELEMETRY_BULK_MAX_ITEMS`). Supports `?partial=true`, `?skipStream=true`, and `?buffered=true` (`202 Accepted` via RxJS `telemetryBatcher`, or `503 Service Unavailable` with `Retry-After: 1` when `TELEMETRY_BATCH_MAX_PENDING` is exceeded).
 - `GET /api/telemetry` — Query historical readings with `deviceId`, `deviceType`, `location`, `from`/`startTime`, `to`/`endTime`, `minTemperature`, `maxTemperature`, `minPressure`, `maxPressure`, `minVibration`, `maxVibration`, `page`, `limit` (1–1000), and `sort` (`asc` | `desc`).
 
 #### Visual Rules (`/api/rules`)

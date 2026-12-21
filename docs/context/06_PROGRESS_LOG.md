@@ -1127,3 +1127,43 @@ The following tasks remain pending and will proceed once the compiler contract i
 - Smoke test uses `COOKIE_SECURE=false` against isolated plain-HTTP `http://127.0.0.1:18080` (matching `.env.docker.example` guidance); HTTPS TLS termination and `Secure` cookie transmission over TLS remain external to the Compose stack.
 - Socket.IO smoke probe verifies polling handshake, WebSocket `Upgrade`, anonymous auth rejection, and authenticated `CONNECT` ack; it does not send live `telemetry:send` frames over WebSocket inside the Compose test (already covered by `server/tests/socket.test.js` and `e2eRecovery.test.js`).
 - Single-instance in-memory rate limiting and Socket.IO broadcasts remain unchanged.
+
+---
+
+## Checkpoint 8 — Bounded Telemetry Backpressure, Atomic Overload Rejection & Safe Transient Retry (22 December 2026)
+
+| Metadata | Details |
+| :--- | :--- |
+| **Activity** | Checkpoint 8 (Bounded RxJS Batcher Capacity, Atomic `enqueueMany()`, `_id`-Preserving Safe Retry & Reconciliation, Cancellable Shutdown Backoff, HTTP `503` Overload Contract & Regression Tests) |
+| **Branch** | `kajal-backend` |
+| **Base Commit** | `268fc70` |
+| **Status** | Implemented & Verified Locally |
+
+### Completed Work
+1. **Configuration (`server/src/config/env.js`, `server/.env.example`, `.env.docker.example`, `docker-compose.yml`)**:
+   - Added `TELEMETRY_BATCH_MAX_PENDING` (default `25000`), `TELEMETRY_BATCH_MAX_RETRIES` (default `2`), and `TELEMETRY_BATCH_RETRY_BACKOFF_MS` (default `100`).
+2. **Bounded Backpressure, Accounting & Safe Retry (`server/src/services/telemetryBatcher.service.js`)**:
+   - Added exact `pendingCount`, `queuedCount`, and `inFlightRecordCount` (`pendingCount + queuedCount`) tracking: records move atomically from `pendingCount` → `queuedCount` in `tap()` when emitted by `buffer(windowClose$)`, and `queuedCount` is released only in `finally` after persistence, retries, reconciliation, and stream publishing complete.
+   - Added atomic validation and `maxPending` admission control in `enqueue()` and `enqueueMany()` (throws `code: 'BATCHER_OVERLOADED'`, `statusCode: 503`, `retryAfterSeconds: 1` with zero partial enqueues and increments `rejectedCount`).
+   - Preserved caller objects untouched while assigning stable `mongoose.Types.ObjectId()` `_id` values to records without one, keeping identical `_id` across retries.
+   - Added `classifyBatchError()` distinguishing `permanent` (never retried), `retry_direct` (pre-commit transient errors), and `ambiguous` (network drops/timeouts/`writeConcernError`/unknown outcomes).
+   - Prevented silent duplicates on MongoDB Time-Series collections by reconciling ambiguous write outcomes via `findExistingIdsFn` (default `Telemetry.find({ _id: { $in: ids } }, { _id: 1 }).lean()`) before retrying: already-present `_id`s are marked persisted (`reconciledCount`), only confirmed-absent `_id`s are retried, failed reconciliation never blindly calls `persistFn`, and custom `persistFn` without `findExistingIdsFn` never retries ambiguous errors.
+   - Fixed mixed `BulkWriteError` `writeErrors[i].index` handling to index against the current `attemptBatch` snapshot rather than the original `batch`.
+   - Implemented shutdown-cancellable `abortableSleep()` (kept ref'd while active so `await flush()` does not exit Node early when no other handles exist, and explicitly cancelled in `shutdown()` to respect `stop_grace_period: 15s` / `forceExitTimer: 10s`).
+   - Kept all existing public method signatures and stats fields backward-compatible while adding `queuedCount`, `inFlightRecordCount`, `rejectedCount`, `retriedCount`, `reconciledCount`, and `ambiguousErrorCount`.
+3. **HTTP Overload Contract (`server/src/controllers/telemetry.controller.js`)**:
+   - Mapped `BATCHER_OVERLOADED` in `POST /api/telemetry/bulk?buffered=true` to HTTP `503 Service Unavailable` with `Retry-After: 1` and structured JSON capacity metadata (`requestedCount`, `availableCapacity`, `maxPending`). Direct bulk, single ingestion, auth, RBAC, and Socket.IO remain unchanged.
+4. **Tests (`server/tests/telemetryBatcher.test.js`, `server/tests/telemetryBulkAndHistory.test.js`)**:
+   - Expanded `telemetryBatcher.test.js` (`17` → `66` assertions) covering exact accounting, atomic `enqueueMany()` rejection, error classification, permanent error non-retry, stable `_id` preservation, ambiguous-write reconciliation (partial commit, lookup failure safety, full commit), mixed `BulkWriteError` `attemptBatch` indexing (with and without `err.insertedDocs`), and immediate backoff cancellation on `shutdown()`.
+   - Expanded `telemetryBulkAndHistory.test.js` (`26` → `32` assertions) verifying Time-Series `_id` reconciliation lookup against real MongoDB and HTTP `503` + `Retry-After: 1` overload rejection with zero persistence of rejected records.
+5. **Documentation (`README.md`, `server/README.md`, `docs/context/06_PROGRESS_LOG.md`)**:
+   - Documented the three new optional batcher environment variables and the `503` overload response contract.
+
+### Verification Commands & Results
+- **Backend Tests (`cd server; npm.cmd test` against isolated temporary `mongod` v9.0)**: **18 suites, 985 assertions passed, 0 failed** (`exit 0`; `telemetryBatcher`: `66/66`, `telemetryBulkAndHistory`: `32/32`).
+- **Frontend Tests (`cd client; npm.cmd test`)**: **11 test files, 70 tests passed, 0 failed** (`exit 0`).
+- **Frontend Production Build (`cd client; VITE_API_BASE_URL=/ VITE_SOCKET_URL=/ npm.cmd run build`)**: **Passed** (`1706` modules transformed, `exit 0`).
+- **Docker Compose Config Validation**: **Passed (`exit 0`)** with synthetic env vars; **fail-fast verified (`exit 1`)** when required env vars are missing.
+- **Smoke-Test Unit Tests (`node --test scripts/smoke-test-docker.test.mjs`)**: **4 passed, 0 failed** (`exit 0`).
+- **Formatting (`git diff --check`)**: **Clean (`exit 0`)**.
+- **Note**: Live Docker Engine image builds and `docker-smoke-test` execution remain pending on GitHub Actions (Docker Desktop Linux Engine is stopped on this Windows host).

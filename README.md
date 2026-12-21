@@ -243,6 +243,9 @@ On startup, `server/src/config/initDb.js` automatically:
 | `TELEMETRY_BULK_MAX_ITEMS` | `5000` | Max records accepted per `/api/telemetry/bulk` call |
 | `TELEMETRY_BATCH_SIZE` | `500` | Batch size for RxJS `telemetryBatcher` and chunked inserts |
 | `TELEMETRY_BATCH_INTERVAL_MS` | `100` | Flush interval (ms) for buffered telemetry mode |
+| `TELEMETRY_BATCH_MAX_PENDING` | `25000` | Max combined pending + queued + in-flight records before atomic `503` overload rejection |
+| `TELEMETRY_BATCH_MAX_RETRIES` | `2` | Max retry attempts for transient/reconciled batch write failures |
+| `TELEMETRY_BATCH_RETRY_BACKOFF_MS` | `100` | Base exponential backoff delay (ms) between batch retries |
 | `ALERT_COOLDOWN_MS` | `0` (`60000` in `production`) | Default duplicate-alert cooldown per `(graphId, deviceId, field)` in ms (`0` disables; escalations bypass cooldown) |
 | `ALERT_WEBHOOK_URLS` | *(empty)* | Comma-separated trusted `http(s)` webhook URLs (private/metadata IPs blocked by default) |
 | `ALERT_WEBHOOK_ALLOW_PRIVATE` | `false` | Set `true` only to permit localhost/private-network webhooks in controlled environments |
@@ -353,7 +356,7 @@ When restarting with `docker compose up -d`, `mongo_data` retains the `telemetry
 
 ### Telemetry
 - `POST /api/telemetry` — Validates (`deviceId`, `deviceType`, `location`, numeric `temperature`, `pressure`, `vibration`, optional `timestamp`), persists to MongoDB, and publishes to the central RxJS stream. Returns `201`.
-- `POST /api/telemetry/bulk` — Accepts an array or `{ records: [...] }` (up to `TELEMETRY_BULK_MAX_ITEMS`). Supports `?partial=true` (or `{ allowPartial: true }`), `?skipStream=true`, and `?buffered=true` (`202 Accepted` queued via `telemetryBatcher`).
+- `POST /api/telemetry/bulk` — Accepts an array or `{ records: [...] }` (up to `TELEMETRY_BULK_MAX_ITEMS`). Supports `?partial=true` (or `{ allowPartial: true }`), `?skipStream=true`, and `?buffered=true` (`202 Accepted` queued via `telemetryBatcher`, or `503 Service Unavailable` with `Retry-After: 1` and `code: "BATCHER_OVERLOADED"` when `TELEMETRY_BATCH_MAX_PENDING` capacity is exceeded).
 - `GET /api/telemetry` — Historical query with `deviceId`, `deviceType`, `location`, `from`/`startTime`, `to`/`endTime`, `minTemperature`, `maxTemperature`, `minPressure`, `maxPressure`, `minVibration`, `maxVibration`, `page`, `limit` (1–1000), `sort` (`asc` | `desc`).
 
 ### Visual Rules
