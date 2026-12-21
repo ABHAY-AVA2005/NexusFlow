@@ -6,18 +6,20 @@ import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 const mockSocketState = vi.hoisted(() => ({
+  instances: [],
   listeners: new Map(),
   ioOpts: null,
   disconnect: vi.fn(),
   connect: vi.fn(),
   reset() {
+    this.instances = [];
     this.listeners.clear();
     this.ioOpts = null;
     this.disconnect.mockClear();
     this.connect.mockClear();
   },
   emitServer(event, ...args) {
-    for (const fn of this.listeners.get(event) || []) {
+    for (const fn of Array.from(this.listeners.get(event) || [])) {
       fn(...args);
     }
   }
@@ -25,25 +27,43 @@ const mockSocketState = vi.hoisted(() => ({
 
 vi.mock('socket.io-client', () => ({
   io: vi.fn((_url, opts) => {
-    mockSocketState.ioOpts = opts;
-    return {
-      id: 'mock-sock-1',
+    const instanceListeners = new Map();
+    const instance = {
+      id: `mock-sock-${mockSocketState.instances.length + 1}`,
+      listeners: instanceListeners,
       on: (event, fn) => {
+        if (!instanceListeners.has(event)) {
+          instanceListeners.set(event, new Set());
+        }
+        instanceListeners.get(event).add(fn);
         if (!mockSocketState.listeners.has(event)) {
           mockSocketState.listeners.set(event, new Set());
         }
         mockSocketState.listeners.get(event).add(fn);
       },
       off: (event, fn) => {
+        instanceListeners.get(event)?.delete(fn);
         mockSocketState.listeners.get(event)?.delete(fn);
       },
       io: {
         on: vi.fn(),
         off: vi.fn()
       },
-      disconnect: mockSocketState.disconnect,
-      connect: mockSocketState.connect
+      disconnect: vi.fn((...args) => {
+        mockSocketState.disconnect(...args);
+      }),
+      connect: vi.fn((...args) => {
+        mockSocketState.connect(...args);
+      }),
+      emitServer(event, ...args) {
+        for (const fn of Array.from(instanceListeners.get(event) || [])) {
+          fn(...args);
+        }
+      }
     };
+    mockSocketState.instances.push(instance);
+    mockSocketState.ioOpts = opts;
+    return instance;
   })
 }));
 
@@ -514,5 +534,356 @@ describe('Interactive Auth, RBAC & Session Security Flows (RTL + jsdom)', () => 
     // Remains logged out cleanly
     expect(screen.getByRole('button', { name: /Sign In/i })).toBeInTheDocument();
     expect(screen.queryByText('Observed Devices')).not.toBeInTheDocument();
+  });
+
+  it('clears stale dashboard data, disconnects socket, and shows revocation notice on auth:revoked', async () => {
+    globalThis.fetch = vi.fn(async (url) => {
+      const target = String(url);
+      if (target.endsWith('/api/auth/me')) {
+        return jsonRes(200, {
+          status: 'success',
+          data: { authenticated: false, authRequired: true, user: null }
+        });
+      }
+      if (target.endsWith('/health')) {
+        return jsonRes(200, { status: 'OK', database: { status: 'connected' } });
+      }
+      if (target.includes('/api/rules')) {
+        return jsonRes(200, {
+          status: 'success',
+          data: [{ graphId: 'revoked-rule', name: 'Sensitive Rule', active: true, isLive: true }]
+        });
+      }
+      if (target.includes('/api/telemetry')) {
+        return jsonRes(200, {
+          status: 'success',
+          data: [
+            {
+              _id: 'tel-rev',
+              timestamp: '2026-12-22T00:00:00.000Z',
+              metadata: { deviceId: 'reactor-99', deviceType: 'thermal', location: 'core' },
+              temperature: 88.5,
+              pressure: 101.1,
+              vibration: 0.02
+            }
+          ]
+        });
+      }
+      if (target.includes('/api/alerts')) {
+        return jsonRes(200, {
+          status: 'success',
+          data: [
+            {
+              _id: 'alert-rev',
+              graphId: 'revoked-rule',
+              ruleName: 'Sensitive Rule',
+              deviceId: 'reactor-99',
+              severity: 'critical',
+              status: 'open',
+              message: 'Confidential Alert Before Revoke',
+              triggeredValue: 88.5,
+              createdAt: '2026-12-22T00:00:01.000Z'
+            }
+          ],
+          pagination: { total: 1 }
+        });
+      }
+      return jsonRes(200, { status: 'success', data: [] });
+    });
+
+    render(
+      <AuthProvider
+        initialState={{
+          authenticated: true,
+          authRequired: true,
+          user: { id: 'u-rev', username: 'alice', role: 'admin' }
+        }}
+      >
+        <AppShell />
+      </AuthProvider>
+    );
+
+    expect((await screen.findAllByText('Sensitive Rule')).length).toBeGreaterThan(0);
+    expect(screen.getByText('Confidential Alert Before Revoke')).toBeInTheDocument();
+    expect(mockSocketState.instances).toHaveLength(1);
+
+    const activeSocket = mockSocketState.instances[0];
+    await act(async () => {
+      activeSocket.emitServer('connect');
+      activeSocket.emitServer('auth:revoked', {
+        status: 'error',
+        code: 'SESSION_REVOKED',
+        message: 'Unauthorized: user account has been disabled.'
+      });
+    });
+
+    expect(await screen.findByText('Unauthorized: user account has been disabled.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Sign In/i })).toBeInTheDocument();
+    expect(screen.queryByText('Sensitive Rule')).not.toBeInTheDocument();
+    expect(screen.queryByText('reactor-99')).not.toBeInTheDocument();
+    expect(screen.queryByText('Confidential Alert Before Revoke')).not.toBeInTheDocument();
+    expect(activeSocket.disconnect).toHaveBeenCalled();
+    expect(activeSocket.connect).not.toHaveBeenCalled();
+    expect(localStorage.length).toBe(0);
+    expect(sessionStorage.length).toBe(0);
+  });
+
+  it('recreates socket on role change after auth:revoked, updates RBAC navigation, and displays socket errors', async () => {
+    const user = userEvent.setup();
+    globalThis.fetch = vi.fn(async (url) => {
+      const target = String(url);
+      if (target.endsWith('/api/auth/me')) {
+        return jsonRes(200, {
+          status: 'success',
+          data: {
+            authenticated: true,
+            authRequired: true,
+            user: { id: 'u-role', username: 'alice', email: 'alice@nexusflow.local', role: 'viewer' }
+          }
+        });
+      }
+      if (target.endsWith('/health')) {
+        return jsonRes(200, { status: 'OK', database: { status: 'connected' } });
+      }
+      if (target.includes('/api/alerts')) {
+        return jsonRes(200, { status: 'success', data: [], pagination: { total: 0 } });
+      }
+      return jsonRes(200, { status: 'success', data: [] });
+    });
+
+    const view = render(
+      <AuthProvider
+        initialState={{
+          authenticated: true,
+          authRequired: true,
+          user: { id: 'u-role', username: 'alice', email: 'alice@nexusflow.local', role: 'admin' }
+        }}
+      >
+        <AppShell />
+      </AuthProvider>
+    );
+
+    expect(await screen.findByRole('button', { name: /^Users$/i })).toBeInTheDocument();
+    expect(mockSocketState.instances).toHaveLength(1);
+    const firstSocket = mockSocketState.instances[0];
+
+    // Non-auth socket error is surfaced in WebSocket status indicator tooltip & sidebar alert
+    await act(async () => {
+      firstSocket.emitServer('connect_error', new Error('Network transport timeout'));
+    });
+    expect(screen.getAllByTitle('Socket.IO error: Network transport timeout')).toHaveLength(2);
+    expect(screen.getByText('Network transport timeout')).toBeInTheDocument();
+
+    // Server revokes socket due to role change (admin -> viewer)
+    await act(async () => {
+      firstSocket.emitServer('auth:revoked', {
+        status: 'error',
+        code: 'SESSION_REVOKED',
+        message: 'Unauthorized: user role changed; please reconnect.'
+      });
+    });
+
+    // Role updated to viewer, admin nav removed, notice shown, and a new socket created
+    expect(await screen.findByText('Unauthorized: user role changed; please reconnect.')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: /^Users$/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /^Device Keys$/i })).not.toBeInTheDocument();
+      expect(mockSocketState.instances.length).toBeGreaterThanOrEqual(2);
+    });
+
+    const secondSocket = mockSocketState.instances[mockSocketState.instances.length - 1];
+    expect(secondSocket).not.toBe(firstSocket);
+    expect(firstSocket.disconnect).toHaveBeenCalled();
+
+    // Dismiss notice works cleanly
+    await user.click(screen.getByRole('button', { name: 'Dismiss notice' }));
+    expect(screen.queryByText('Unauthorized: user role changed; please reconnect.')).not.toBeInTheDocument();
+
+    // Existing live telemetry event still updates dashboard on the recreated socket
+    await act(async () => {
+      secondSocket.emitServer('connect');
+      secondSocket.emitServer('telemetry:received', {
+        data: {
+          id: 'tel-live-after-role',
+          timestamp: '2026-12-22T01:00:00.000Z',
+          metadata: { deviceId: 'pump-role-01', deviceType: 'pump', location: 'bay-2' },
+          temperature: 45.2,
+          pressure: 100.8,
+          vibration: 0.01
+        }
+      });
+    });
+    expect(await screen.findByText('pump-role-01')).toBeInTheDocument();
+
+    // Unmount cleans up auth:revoked listener and disconnects active socket
+    view.unmount();
+    expect(secondSocket.disconnect).toHaveBeenCalled();
+    expect(secondSocket.listeners.get('auth:revoked')?.size || 0).toBe(0);
+  });
+
+  it('recreates socket cleanly when user identity changes between logins', async () => {
+    const user = userEvent.setup();
+    globalThis.fetch = vi.fn(async (url, init) => {
+      const target = String(url);
+      if (target.endsWith('/api/auth/logout')) {
+        return jsonRes(200, { status: 'success' });
+      }
+      if (target.endsWith('/api/auth/login')) {
+        const body = JSON.parse(init.body);
+        return jsonRes(200, {
+          status: 'success',
+          data: {
+            user: { id: 'user-2', username: body.username || 'bob', role: 'operator' }
+          }
+        });
+      }
+      if (target.endsWith('/health')) {
+        return jsonRes(200, { status: 'OK', database: { status: 'connected' } });
+      }
+      if (target.includes('/api/alerts')) {
+        return jsonRes(200, { status: 'success', data: [], pagination: { total: 0 } });
+      }
+      return jsonRes(200, { status: 'success', data: [] });
+    });
+
+    render(
+      <AuthProvider
+        initialState={{
+          authenticated: true,
+          authRequired: true,
+          user: { id: 'user-1', username: 'alice', role: 'operator' }
+        }}
+      >
+        <AppShell />
+      </AuthProvider>
+    );
+
+    expect(await screen.findByText('Observed Devices')).toBeInTheDocument();
+    expect(mockSocketState.instances).toHaveLength(1);
+    const sockUser1 = mockSocketState.instances[0];
+
+    await user.click(screen.getByRole('button', { name: 'Sign out' }));
+    expect(await screen.findByRole('button', { name: /Sign In/i })).toBeInTheDocument();
+    expect(sockUser1.disconnect).toHaveBeenCalled();
+
+    await user.type(screen.getByLabelText('Email or Username'), 'bob');
+    await user.type(screen.getByLabelText('Password'), 'BobSecret123');
+    await user.click(screen.getByRole('button', { name: /Sign In/i }));
+
+    expect(await screen.findByText('Observed Devices')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(mockSocketState.instances).toHaveLength(2);
+    });
+    expect(mockSocketState.instances[1]).not.toBe(sockUser1);
+  });
+
+  it('prevents reconnect loop on same-identity auth:revoked, shows safe error state, and restores cleanly after logout/login', async () => {
+    const user = userEvent.setup();
+    const sameUser = {
+      id: 'user-same',
+      username: 'operator1',
+      email: 'op1@nexusflow.local',
+      role: 'operator'
+    };
+
+    globalThis.fetch = vi.fn(async (url) => {
+      const target = String(url);
+      if (target.endsWith('/api/auth/me')) {
+        return jsonRes(200, {
+          status: 'success',
+          data: {
+            authenticated: true,
+            authRequired: true,
+            user: sameUser
+          }
+        });
+      }
+      if (target.endsWith('/api/auth/logout')) {
+        return jsonRes(200, { status: 'success' });
+      }
+      if (target.endsWith('/api/auth/login')) {
+        return jsonRes(200, {
+          status: 'success',
+          data: { user: sameUser }
+        });
+      }
+      if (target.endsWith('/health')) {
+        return jsonRes(200, { status: 'OK', database: { status: 'connected' } });
+      }
+      if (target.includes('/api/rules')) {
+        return jsonRes(200, {
+          status: 'success',
+          data: [{ graphId: 'op-rule-1', name: 'Operator Rule Before Revoke', active: true, isLive: true }]
+        });
+      }
+      if (target.includes('/api/alerts')) {
+        return jsonRes(200, { status: 'success', data: [], pagination: { total: 0 } });
+      }
+      return jsonRes(200, { status: 'success', data: [] });
+    });
+
+    render(
+      <AuthProvider
+        initialState={{
+          authenticated: true,
+          authRequired: true,
+          user: sameUser
+        }}
+      >
+        <AppShell />
+      </AuthProvider>
+    );
+
+    expect((await screen.findAllByText('Operator Rule Before Revoke')).length).toBeGreaterThan(0);
+    expect(mockSocketState.instances).toHaveLength(1);
+    const firstSocket = mockSocketState.instances[0];
+
+    // Server emits auth:revoked, but /api/auth/me still reports the exact same user.id & user.role
+    await act(async () => {
+      firstSocket.emitServer('connect');
+      firstSocket.emitServer('auth:revoked', {
+        status: 'error',
+        code: 'SESSION_REVOKED',
+        message: 'Unauthorized: session was revoked by administrator.'
+      });
+    });
+
+    // Must NOT recreate the socket or call connect() again (zero reconnect loop)
+    expect(await screen.findByText(/Automatic reconnection is disabled for this session/i)).toBeInTheDocument();
+    expect(screen.getAllByText('Unauthorized: session was revoked by administrator.').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('WS: error')).toBeInTheDocument();
+    expect(screen.getAllByTitle('Socket.IO error: Unauthorized: session was revoked by administrator.')).toHaveLength(2);
+    expect(mockSocketState.instances).toHaveLength(1);
+    expect(firstSocket.disconnect).toHaveBeenCalled();
+    expect(firstSocket.connect).not.toHaveBeenCalled();
+    expect(localStorage.length).toBe(0);
+    expect(sessionStorage.length).toBe(0);
+
+    // Subsequent events on the detached socket cannot re-trigger revocation or reconnect
+    await act(async () => {
+      firstSocket.emitServer('auth:revoked', {
+        status: 'error',
+        code: 'SESSION_REVOKED',
+        message: 'Unauthorized: repeated revocation.'
+      });
+      firstSocket.emitServer('connect_error', new Error('Unauthorized: still revoked'));
+    });
+    expect(mockSocketState.instances).toHaveLength(1);
+    expect(firstSocket.connect).not.toHaveBeenCalled();
+
+    // Explicit sign out -> sign back in (even as the same user) clears the lock and opens a fresh socket
+    await user.click(screen.getByRole('button', { name: 'Sign Out to Reconnect' }));
+    expect(await screen.findByRole('button', { name: /Sign In/i })).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText('Email or Username'), 'op1@nexusflow.local');
+    await user.type(screen.getByLabelText('Password'), 'OperatorPass123');
+    await user.click(screen.getByRole('button', { name: /Sign In/i }));
+
+    expect(await screen.findByText('Observed Devices')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(mockSocketState.instances).toHaveLength(2);
+    });
+    expect(mockSocketState.instances[1]).not.toBe(firstSocket);
+    expect(screen.queryByText(/Automatic reconnection is disabled/i)).not.toBeInTheDocument();
   });
 });

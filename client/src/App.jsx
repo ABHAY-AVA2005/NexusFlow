@@ -37,7 +37,9 @@ export function AppShell({ initialPage = 'dashboard' }) {
     restoreSession,
     login,
     logout,
-    clearForbidden
+    handleRevoked,
+    clearForbidden,
+    clearAuthNotice
   } = useAuth();
 
   const [activePage, setActivePage] = useState(initialPage);
@@ -62,13 +64,17 @@ export function AppShell({ initialPage = 'dashboard' }) {
   const [error, setError] = useState('');
   const [refreshSignal, setRefreshSignal] = useState(0);
   const [sessionEpoch, setSessionEpoch] = useState(0);
+  const [revokingSession, setRevokingSession] = useState(false);
+  const [revokedLock, setRevokedLock] = useState(null);
 
   const seenAlertIdsRef = useRef(new Set());
   const dashboardFetchSeqRef = useRef(0);
+  const revocationSeqRef = useRef(0);
   const prevAuthRef = useRef({
     authenticated,
     authRequired,
-    userId: user?.id ? String(user.id) : ''
+    userId: user?.id ? String(user.id) : '',
+    userRole: user?.role ? String(user.role) : ''
   });
 
   const clearSessionData = useCallback(() => {
@@ -85,6 +91,7 @@ export function AppShell({ initialPage = 'dashboard' }) {
 
   const canLoadDashboard =
     !authLoading &&
+    !revokingSession &&
     (!authRequired || authenticated) &&
     permissions.canViewDashboard &&
     !showLoginView;
@@ -94,19 +101,35 @@ export function AppShell({ initialPage = 'dashboard' }) {
     const nextAuth = {
       authenticated,
       authRequired,
-      userId: user?.id ? String(user.id) : ''
+      userId: user?.id ? String(user.id) : '',
+      userRole: user?.role ? String(user.role) : ''
     };
+    const roleChangedWhileAuthenticated =
+      prevAuthRef.current.authenticated &&
+      nextAuth.authenticated &&
+      prevAuthRef.current.userId === nextAuth.userId &&
+      Boolean(prevAuthRef.current.userRole) &&
+      Boolean(nextAuth.userRole) &&
+      prevAuthRef.current.userRole !== nextAuth.userRole;
+
     const cleanupDecision = resolveAuthSessionCleanup(prevAuthRef.current, nextAuth);
     prevAuthRef.current = nextAuth;
 
-    if (cleanupDecision.shouldClear) {
+    if (cleanupDecision.shouldClear || roleChangedWhileAuthenticated) {
       clearSessionData();
     }
-    if (cleanupDecision.resetNavigation) {
+    if (cleanupDecision.resetNavigation || roleChangedWhileAuthenticated) {
       setShowLoginView(false);
       setActivePage('dashboard');
     }
-  }, [authLoading, authenticated, authRequired, user?.id, clearSessionData]);
+    if (
+      cleanupDecision.shouldClear ||
+      roleChangedWhileAuthenticated ||
+      !nextAuth.authenticated
+    ) {
+      setRevokedLock(null);
+    }
+  }, [authLoading, authenticated, authRequired, user?.id, user?.role, clearSessionData]);
 
   const loadDashboardData = useCallback(async ({ silent = false } = {}) => {
     if (!canLoadDashboard) return;
@@ -161,7 +184,7 @@ export function AppShell({ initialPage = 'dashboard' }) {
         setIsRefreshing(false);
       }
     }
-  }, [canLoadDashboard]);
+  }, [canLoadDashboard, user?.role]);
 
   useEffect(() => {
     if (canLoadDashboard) {
@@ -169,15 +192,23 @@ export function AppShell({ initialPage = 'dashboard' }) {
     }
   }, [canLoadDashboard, loadDashboardData]);
 
-  // Periodic health check while dashboard session is active
+  const socketSessionKey = authenticated
+    ? `${user?.id ? String(user.id) : ''}:${user?.role ? String(user.role) : ''}`
+    : 'anonymous';
+
+  const isSameIdentitySocketLocked = Boolean(
+    authenticated && revokedLock && revokedLock.key === socketSessionKey
+  );
+
+  // Periodic health check while dashboard session is active and not locked after revocation
   useEffect(() => {
-    if (!canLoadDashboard) return undefined;
+    if (!canLoadDashboard || isSameIdentitySocketLocked) return undefined;
     const timer = setInterval(async () => {
       const nextHealth = await fetchHealth();
       setHealth(nextHealth);
     }, 30000);
     return () => clearInterval(timer);
-  }, [canLoadDashboard]);
+  }, [canLoadDashboard, isSameIdentitySocketLocked]);
 
   const handleAlertNew = useCallback((incomingAlert) => {
     const normalized = {
@@ -318,14 +349,54 @@ export function AppShell({ initialPage = 'dashboard' }) {
     return restoreSession({ silent: true });
   }, [restoreSession]);
 
-  const { status: socketStatus } = useSocket({
-    enabled: canLoadDashboard,
+  const handleSocketRevoked = useCallback(
+    async (payload) => {
+      const revSeq = ++revocationSeqRef.current;
+      const revokedKey = socketSessionKey;
+      const revokedReason =
+        typeof payload?.message === 'string' && payload.message.trim()
+          ? payload.message.trim()
+          : 'Unauthorized: session has been revoked.';
+
+      clearSessionData();
+      setRevokingSession(true);
+      try {
+        const result = await handleRevoked(payload);
+        if (revSeq !== revocationSeqRef.current) return;
+
+        const verifiedKey = result?.authenticated
+          ? `${result.user?.id ? String(result.user.id) : ''}:${result.user?.role ? String(result.user.role) : ''}`
+          : null;
+
+        if (verifiedKey && verifiedKey === revokedKey) {
+          setRevokedLock({ key: revokedKey, message: revokedReason });
+        } else {
+          setRevokedLock(null);
+        }
+      } finally {
+        if (revSeq === revocationSeqRef.current) {
+          setRevokingSession(false);
+        }
+      }
+    },
+    [clearSessionData, handleRevoked, socketSessionKey]
+  );
+
+  const { status: socketStatus, lastError: socketLastError } = useSocket({
+    enabled: canLoadDashboard && !isSameIdentitySocketLocked,
+    sessionKey: socketSessionKey,
     onAlertNew: handleAlertNew,
     onTelemetryReceived: handleTelemetryReceived,
     onRuleExecuted: handleRuleExecuted,
     onRuleStatus: handleRuleStatus,
-    onUnauthorized: handleSocketUnauthorized
+    onUnauthorized: handleSocketUnauthorized,
+    onRevoked: handleSocketRevoked
   });
+
+  const effectiveSocketStatus = isSameIdentitySocketLocked ? 'error' : socketStatus;
+  const effectiveSocketError = isSameIdentitySocketLocked
+    ? revokedLock.message
+    : socketLastError;
 
   const totalDevices = useMemo(() => {
     const ids = new Set();
@@ -342,6 +413,9 @@ export function AppShell({ initialPage = 'dashboard' }) {
   };
 
   const handleLogin = async (credentials) => {
+    revocationSeqRef.current += 1;
+    setRevokingSession(false);
+    setRevokedLock(null);
     const nextUser = await login(credentials);
     clearSessionData();
     setShowLoginView(false);
@@ -350,6 +424,9 @@ export function AppShell({ initialPage = 'dashboard' }) {
   };
 
   const handleLogout = async () => {
+    revocationSeqRef.current += 1;
+    setRevokingSession(false);
+    setRevokedLock(null);
     await logout();
     clearSessionData();
     setShowLoginView(false);
@@ -409,7 +486,8 @@ export function AppShell({ initialPage = 'dashboard' }) {
       activePage={activePage}
       onNavigate={handleNavigate}
       health={health}
-      socketStatus={socketStatus}
+      socketStatus={effectiveSocketStatus}
+      socketError={effectiveSocketError}
       openAlertCount={openAlertsCount}
       onRefresh={handleGlobalRefresh}
       isRefreshing={isRefreshing}
@@ -419,6 +497,28 @@ export function AppShell({ initialPage = 'dashboard' }) {
       onLogout={handleLogout}
       onShowLogin={!authenticated ? () => setShowLoginView(true) : undefined}
     >
+      {isSameIdentitySocketLocked ? (
+        <div
+          className="error-banner"
+          role="alert"
+          style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}
+        >
+          <span>
+            <strong>Real-time connection stopped:</strong> {revokedLock.message} Automatic reconnection is disabled for this session. Sign out and sign in again to restore live updates.
+          </span>
+          <button type="button" className="btn btn-secondary btn-xs" onClick={handleLogout}>
+            Sign Out to Reconnect
+          </button>
+        </div>
+      ) : authNotice && authenticated ? (
+        <div className="info-banner" role="status" style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+          <span>{authNotice}</span>
+          <button type="button" className="btn btn-ghost btn-xs" onClick={clearAuthNotice}>
+            Dismiss notice
+          </button>
+        </div>
+      ) : null}
+
       {forbiddenMessage && (
         <div style={{ marginBottom: 16 }}>
           <ErrorBanner message={forbiddenMessage} />
@@ -468,7 +568,11 @@ export function AppShell({ initialPage = 'dashboard' }) {
         onRetry={() => setRefreshSignal((s) => s + 1)}
         onReturnHome={() => handleNavigate('dashboard')}
       >
-        {!pageAllowed ? (
+        {revokingSession ? (
+          <section className="panel" role="status">
+            <LoadingState message="Verifying authentication session..." />
+          </section>
+        ) : !pageAllowed ? (
           <section className="panel" role="alert">
             <div className="state-box">
               <ShieldAlert size={32} style={{ color: 'var(--danger)' }} aria-hidden="true" />
@@ -490,7 +594,7 @@ export function AppShell({ initialPage = 'dashboard' }) {
             {activePage === 'dashboard' && (
               <DashboardPage
                 health={health}
-                socketStatus={socketStatus}
+                socketStatus={effectiveSocketStatus}
                 loading={loading}
                 error={error}
                 rules={rules}

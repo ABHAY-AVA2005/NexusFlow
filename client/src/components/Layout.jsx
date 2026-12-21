@@ -30,6 +30,7 @@ export function Layout({
   onNavigate,
   health,
   socketStatus,
+  socketError = null,
   openAlertCount,
   onRefresh,
   isRefreshing,
@@ -133,10 +134,18 @@ export function Layout({
             <span>MongoDB</span>
             <StatusBadge value={health?.database?.status || 'disconnected'} />
           </div>
-          <div className="sidebar-status-row">
+          <div
+            className="sidebar-status-row"
+            title={socketError ? `Socket.IO error: ${socketError}` : undefined}
+          >
             <span>WebSocket</span>
             <StatusBadge value={socketStatus} />
           </div>
+          {socketStatus === 'error' && socketError ? (
+            <div className="sidebar-socket-error" role="alert">
+              {socketError}
+            </div>
+          ) : null}
         </div>
       </aside>
 
@@ -163,7 +172,14 @@ export function Layout({
               <span>API: {backendStatus}</span>
             </div>
 
-            <div className="connection-pill" title="Socket.IO real-time stream">
+            <div
+              className="connection-pill"
+              title={
+                socketError
+                  ? `Socket.IO error: ${socketError}`
+                  : 'Socket.IO real-time stream'
+              }
+            >
               {socketStatus === 'connected' ? <Wifi size={14} className="text-success" /> : <WifiOff size={14} className="text-muted" />}
               <span>WS: {socketStatus}</span>
             </div>

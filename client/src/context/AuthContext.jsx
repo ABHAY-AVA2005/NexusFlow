@@ -15,6 +15,17 @@ import {
 } from '../services/api';
 import { canAccessPage, getPermissionsForRole } from '../utils/permissions';
 
+const DEFAULT_REVOKED_NOTICE = 'Your session has been revoked. Please sign in to continue.';
+const MAX_NOTICE_LENGTH = 200;
+
+function formatRevokedNotice(payload) {
+  const raw = typeof payload?.message === 'string' ? payload.message.trim() : '';
+  if (!raw) {
+    return DEFAULT_REVOKED_NOTICE;
+  }
+  return raw.length > MAX_NOTICE_LENGTH ? `${raw.slice(0, MAX_NOTICE_LENGTH - 3)}...` : raw;
+}
+
 const AuthContext = createContext(null);
 
 function createInitialAuthState(initialState = null) {
@@ -60,6 +71,8 @@ export function createAuthSessionController({
 
   const restoreSession = async (options = {}) => {
     const silent = Boolean(options && options.silent === true);
+    const revokedNotice =
+      typeof options?.revokedNotice === 'string' ? options.revokedNotice.trim() : '';
     abortPending();
 
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -86,6 +99,18 @@ export function createAuthSessionController({
       update((prev) => {
         const expiredDuringSilentCheck =
           silent && prev.authenticated && !nextAuthenticated && nextAuthRequired;
+        const nextNotice = revokedNotice
+          ? {
+              forbiddenMessage: '',
+              authNotice: revokedNotice
+            }
+          : expiredDuringSilentCheck
+            ? {
+                forbiddenMessage: '',
+                authNotice: 'Session expired. Please sign in to continue.'
+              }
+            : {};
+
         return {
           ...prev,
           authLoading: false,
@@ -94,12 +119,7 @@ export function createAuthSessionController({
           user: nextUser,
           principalType: data.principalType || (nextAuthenticated ? 'user' : null),
           sessionError: '',
-          ...(expiredDuringSilentCheck
-            ? {
-                forbiddenMessage: '',
-                authNotice: 'Session expired. Please sign in to continue.'
-              }
-            : {})
+          ...nextNotice
         };
       });
 
@@ -121,6 +141,7 @@ export function createAuthSessionController({
         user: null,
         principalType: null,
         forbiddenMessage: '',
+        ...(revokedNotice ? { authNotice: revokedNotice } : {}),
         sessionError: err?.message || 'Unable to verify authentication session.'
       }));
 
@@ -242,6 +263,11 @@ export function createAuthSessionController({
     }));
   };
 
+  const handleRevoked = (payload) => {
+    const revokedNotice = formatRevokedNotice(payload);
+    return restoreSession({ silent: true, revokedNotice });
+  };
+
   const activate = () => {
     active = true;
   };
@@ -257,6 +283,7 @@ export function createAuthSessionController({
     logout,
     handleUnauthorized,
     handleForbidden,
+    handleRevoked,
     activate,
     cleanup
   };
@@ -289,6 +316,10 @@ export function AuthProvider({ children, initialState = null }) {
     []
   );
   const logout = useCallback(() => controllerRef.current.logout(), []);
+  const handleRevoked = useCallback(
+    (payload) => controllerRef.current.handleRevoked(payload),
+    []
+  );
 
   useEffect(() => {
     if (!initialState) {
@@ -344,6 +375,7 @@ export function AuthProvider({ children, initialState = null }) {
       restoreSession,
       login,
       logout,
+      handleRevoked,
       clearForbidden,
       clearAuthNotice
     }),
@@ -354,6 +386,7 @@ export function AuthProvider({ children, initialState = null }) {
       restoreSession,
       login,
       logout,
+      handleRevoked,
       clearForbidden,
       clearAuthNotice
     ]
@@ -381,6 +414,7 @@ export const DEFAULT_FALLBACK_AUTH = {
   restoreSession: async () => null,
   login: async () => null,
   logout: async () => {},
+  handleRevoked: async () => null,
   clearForbidden: () => {},
   clearAuthNotice: () => {}
 };

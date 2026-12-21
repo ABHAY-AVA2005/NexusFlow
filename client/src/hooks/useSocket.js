@@ -4,11 +4,12 @@ import { config } from '../config/env';
 
 export const DEFAULT_SOCKET_RECONNECTION_ATTEMPTS = 10;
 export const MAX_TRANSIENT_UNAUTHORIZED_RETRIES = 1;
+const DEFAULT_REVOCATION_MESSAGE = 'Unauthorized: session has been revoked.';
 
 /**
  * Creates a managed Socket.IO lifecycle that stops unbounded reconnects on Unauthorized
- * handshakes, verifies session state once without looping, and permits at most one bounded
- * recovery connect if the HTTP session is still valid.
+ * handshakes or explicit `auth:revoked` events, verifies session state once without looping,
+ * and permits at most one bounded recovery connect only for transient Unauthorized errors.
  */
 export function createSocketConnectionManager({
   ioFn = io,
@@ -22,9 +23,11 @@ export function createSocketConnectionManager({
   onTelemetryReceived,
   onRuleExecuted,
   onRuleStatus,
-  onUnauthorized
+  onUnauthorized,
+  onRevoked
 } = {}) {
   let disposed = false;
+  let revoked = false;
   let unauthorizedRetries = 0;
   let unauthorizedCheckInFlight = false;
   let unauthorizedLockout = false;
@@ -39,7 +42,7 @@ export function createSocketConnectionManager({
   });
 
   const handleConnect = () => {
-    if (disposed) return;
+    if (disposed || revoked) return;
     unauthorizedRetries = 0;
     unauthorizedCheckInFlight = false;
     unauthorizedLockout = false;
@@ -49,19 +52,40 @@ export function createSocketConnectionManager({
   };
 
   const handleDisconnect = () => {
-    if (disposed) return;
+    if (disposed || revoked) return;
     onStatusChange?.('disconnected');
     onSocketIdChange?.(null);
   };
 
   const handleReconnectFailed = () => {
-    if (disposed) return;
+    if (disposed || revoked) return;
     onStatusChange?.('error');
     onSocketIdChange?.(null);
   };
 
+  const handleAuthRevoked = (payload) => {
+    if (disposed || revoked) return;
+    revoked = true;
+    unauthorizedLockout = true;
+    unauthorizedCheckInFlight = false;
+    const message =
+      typeof payload?.message === 'string' && payload.message.trim()
+        ? payload.message.trim()
+        : DEFAULT_REVOCATION_MESSAGE;
+    const normalizedPayload =
+      payload && typeof payload === 'object'
+        ? { ...payload, message }
+        : { status: 'error', code: 'SESSION_REVOKED', message };
+
+    socket.disconnect();
+    onStatusChange?.('error');
+    onSocketIdChange?.(null);
+    onLastErrorChange?.(message);
+    onRevoked?.(normalizedPayload);
+  };
+
   const handleConnectError = (err) => {
-    if (disposed) return;
+    if (disposed || revoked) return;
     const msg = err?.message || 'Socket.IO connection error';
 
     if (/Unauthorized/i.test(msg)) {
@@ -85,7 +109,7 @@ export function createSocketConnectionManager({
         .then(() => onUnauthorized(msg))
         .then((sessionResult) => {
           unauthorizedCheckInFlight = false;
-          if (disposed) return;
+          if (disposed || revoked) return;
           const sessionStillValid = Boolean(
             sessionResult &&
               sessionResult.authenticated === true &&
@@ -102,7 +126,7 @@ export function createSocketConnectionManager({
         })
         .catch(() => {
           unauthorizedCheckInFlight = false;
-          if (!disposed) {
+          if (!disposed && !revoked) {
             unauthorizedLockout = true;
           }
         });
@@ -145,6 +169,7 @@ export function createSocketConnectionManager({
   socket.on('connect', handleConnect);
   socket.on('disconnect', handleDisconnect);
   socket.on('connect_error', handleConnectError);
+  socket.on('auth:revoked', handleAuthRevoked);
   socket.on('alert:new', handleAlertNew);
   socket.on('telemetry:received', handleTelemetryReceived);
   socket.on('rule:executed', handleRuleExecuted);
@@ -156,6 +181,7 @@ export function createSocketConnectionManager({
     socket.off('connect', handleConnect);
     socket.off('disconnect', handleDisconnect);
     socket.off('connect_error', handleConnectError);
+    socket.off('auth:revoked', handleAuthRevoked);
     socket.off('alert:new', handleAlertNew);
     socket.off('telemetry:received', handleTelemetryReceived);
     socket.off('rule:executed', handleRuleExecuted);
@@ -172,16 +198,18 @@ export function createSocketConnectionManager({
 
 /**
  * Manages a single Socket.IO connection to the NexusFlow backend using cookie credentials,
- * listening to `alert:new`, `telemetry:received`, `rule:executed`, and `rule:status`.
- * Only connects when `enabled` is true (user is authorized for dashboard access or open dev mode).
+ * listening to `auth:revoked`, `alert:new`, `telemetry:received`, `rule:executed`, and `rule:status`.
+ * Only connects when `enabled` is true and recreates the connection whenever `sessionKey` changes.
  */
 export function useSocket({
   enabled = true,
+  sessionKey = '',
   onAlertNew,
   onTelemetryReceived,
   onRuleExecuted,
   onRuleStatus,
-  onUnauthorized
+  onUnauthorized,
+  onRevoked
 } = {}) {
   const [status, setStatus] = useState(enabled ? 'connecting' : 'disconnected');
   const [socketId, setSocketId] = useState(null);
@@ -192,6 +220,7 @@ export function useSocket({
   const onRuleExecutedRef = useRef(onRuleExecuted);
   const onRuleStatusRef = useRef(onRuleStatus);
   const onUnauthorizedRef = useRef(onUnauthorized);
+  const onRevokedRef = useRef(onRevoked);
 
   useEffect(() => {
     onAlertRef.current = onAlertNew;
@@ -214,6 +243,10 @@ export function useSocket({
   }, [onUnauthorized]);
 
   useEffect(() => {
+    onRevokedRef.current = onRevoked;
+  }, [onRevoked]);
+
+  useEffect(() => {
     if (!enabled) {
       setStatus('disconnected');
       setSocketId(null);
@@ -222,6 +255,7 @@ export function useSocket({
     }
 
     setStatus('connecting');
+    setSocketId(null);
     setLastError(null);
 
     const manager = createSocketConnectionManager({
@@ -232,13 +266,14 @@ export function useSocket({
       onTelemetryReceived: (data) => onTelemetryRef.current?.(data),
       onRuleExecuted: (data) => onRuleExecutedRef.current?.(data),
       onRuleStatus: (data) => onRuleStatusRef.current?.(data),
-      onUnauthorized: (msg) => onUnauthorizedRef.current?.(msg)
+      onUnauthorized: (msg) => onUnauthorizedRef.current?.(msg),
+      onRevoked: (payload) => onRevokedRef.current?.(payload)
     });
 
     return () => {
       manager.cleanup();
     };
-  }, [enabled]);
+  }, [enabled, sessionKey]);
 
   return {
     status,

@@ -136,4 +136,109 @@ describe('useSocket connection manager (Unauthorized & reconnect bounds)', () =>
 
     mgr.cleanup();
   });
+
+  it('handles auth:revoked once, disconnects immediately, stops reconnect loops, and cancels in-flight Unauthorized retries', async () => {
+    const fakeSocket = createFakeSocket();
+    const statuses = [];
+    const errors = [];
+    const socketIds = [];
+    let resolveInFlightAuth;
+    const onUnauthorized = vi.fn(
+      () => new Promise((resolve) => { resolveInFlightAuth = resolve; })
+    );
+    const onRevoked = vi.fn();
+
+    const mgr = createSocketConnectionManager({
+      ioFn: () => fakeSocket,
+      onStatusChange: (s) => statuses.push(s),
+      onSocketIdChange: (id) => socketIds.push(id),
+      onLastErrorChange: (err) => errors.push(err),
+      onUnauthorized,
+      onRevoked
+    });
+
+    // Simulate an in-flight Unauthorized check right before auth:revoked arrives
+    fakeSocket.emitLocal('connect_error', new Error('Unauthorized: transient check'));
+    await Promise.resolve();
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+
+    // Server emits auth:revoked then server-side disconnect
+    const payload = {
+      status: 'error',
+      code: 'SESSION_REVOKED',
+      message: 'Unauthorized: user account has been disabled.'
+    };
+    fakeSocket.emitLocal('auth:revoked', payload);
+    fakeSocket.emitLocal('disconnect', 'io server disconnect');
+    // Duplicate auth:revoked or subsequent errors must not re-fire callback or reconnect
+    fakeSocket.emitLocal('auth:revoked', payload);
+    fakeSocket.emitLocal('connect_error', new Error('Unauthorized: revoked'));
+    fakeSocket.emitLocal('connect');
+
+    // Late in-flight Unauthorized check resolves claiming session still valid — must NOT reconnect
+    resolveInFlightAuth({ authenticated: true, user: { id: 'u1', role: 'operator' } });
+    await flushMicrotasks();
+
+    expect(onRevoked).toHaveBeenCalledTimes(1);
+    expect(onRevoked).toHaveBeenCalledWith(payload);
+    expect(fakeSocket.disconnect).toHaveBeenCalledTimes(2); // once for Unauthorized, once for auth:revoked
+    expect(fakeSocket.connect).not.toHaveBeenCalled();
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    expect(statuses[statuses.length - 1]).toBe('error');
+    expect(socketIds[socketIds.length - 1]).toBeNull();
+    expect(errors[errors.length - 1]).toBe('Unauthorized: user account has been disabled.');
+
+    mgr.cleanup();
+  });
+
+  it('normalizes empty auth:revoked payloads and detaches all listeners cleanly on cleanup', () => {
+    const fakeSocket = createFakeSocket();
+    const onRevoked = vi.fn();
+    const onAlertNew = vi.fn();
+    const onTelemetryReceived = vi.fn();
+    const onRuleExecuted = vi.fn();
+    const onRuleStatus = vi.fn();
+
+    const mgr = createSocketConnectionManager({
+      ioFn: () => fakeSocket,
+      onRevoked,
+      onAlertNew,
+      onTelemetryReceived,
+      onRuleExecuted,
+      onRuleStatus
+    });
+
+    // Existing data events continue forwarding normally
+    fakeSocket.emitLocal('alert:new', { data: { id: 'a1' } });
+    fakeSocket.emitLocal('telemetry:received', { data: { id: 't1' } });
+    fakeSocket.emitLocal('rule:executed', { data: { graphId: 'r1' } });
+    fakeSocket.emitLocal('rule:status', { data: { graphId: 'r1', event: 'activated' } });
+    expect(onAlertNew).toHaveBeenCalledWith({ id: 'a1' });
+    expect(onTelemetryReceived).toHaveBeenCalledWith({ id: 't1' });
+    expect(onRuleExecuted).toHaveBeenCalledWith({ graphId: 'r1' });
+    expect(onRuleStatus).toHaveBeenCalledWith({ graphId: 'r1', event: 'activated' });
+
+    // Cleanup detaches auth:revoked and other listeners
+    mgr.cleanup();
+    expect(fakeSocket.disconnect).toHaveBeenCalledTimes(1);
+
+    fakeSocket.emitLocal('auth:revoked', null);
+    fakeSocket.emitLocal('alert:new', { data: { id: 'a2' } });
+    fakeSocket.emitLocal('telemetry:received', { data: { id: 't2' } });
+    expect(onRevoked).not.toHaveBeenCalled();
+    expect(onAlertNew).toHaveBeenCalledTimes(1);
+    expect(onTelemetryReceived).toHaveBeenCalledTimes(1);
+
+    // Separate manager verifies fallback message when payload is missing
+    const fakeSocket2 = createFakeSocket();
+    const onRevoked2 = vi.fn();
+    const mgr2 = createSocketConnectionManager({ ioFn: () => fakeSocket2, onRevoked: onRevoked2 });
+    fakeSocket2.emitLocal('auth:revoked', undefined);
+    expect(onRevoked2).toHaveBeenCalledWith({
+      status: 'error',
+      code: 'SESSION_REVOKED',
+      message: 'Unauthorized: session has been revoked.'
+    });
+    mgr2.cleanup();
+  });
 });

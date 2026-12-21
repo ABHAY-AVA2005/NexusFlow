@@ -253,4 +253,70 @@ describe('AuthContext lifecycle & race condition hardening', () => {
     const html = renderToStaticMarkup(<OutsideProbe />);
     expect(html).toContain('required:true|view:false');
   });
+
+  it('handles session revocation by re-verifying silently, surfacing revocation notice, and respecting concurrent logout', async () => {
+    // 1. Revoked account -> /api/auth/me returns unauthenticated
+    const { controller, getState } = createHarness({
+      initial: {
+        authLoading: false,
+        authenticated: true,
+        authRequired: true,
+        user: { id: 'u1', username: 'op', role: 'operator' }
+      },
+      fetchCurrentUserFn: vi.fn(async () => ({
+        data: { authenticated: false, authRequired: true, user: null }
+      }))
+    });
+
+    await controller.handleRevoked({
+      code: 'SESSION_REVOKED',
+      message: 'Unauthorized: password was reset; please sign in again.'
+    });
+
+    expect(getState().authenticated).toBe(false);
+    expect(getState().user).toBeNull();
+    expect(getState().authNotice).toBe('Unauthorized: password was reset; please sign in again.');
+
+    // 2. Network error during revocation re-check fails closed with revocation notice preserved
+    const { controller: cErr, getState: getErrState } = createHarness({
+      initial: {
+        authLoading: false,
+        authenticated: true,
+        authRequired: true,
+        user: { id: 'u1', username: 'op', role: 'operator' }
+      },
+      fetchCurrentUserFn: vi.fn(async () => {
+        throw new Error('Network unavailable');
+      })
+    });
+
+    await cErr.handleRevoked({});
+    expect(getErrState().authenticated).toBe(false);
+    expect(getErrState().authRequired).toBe(true);
+    expect(getErrState().authNotice).toBe('Your session has been revoked. Please sign in to continue.');
+
+    // 3. Logout during pending revocation check cancels stale response
+    const pendingCheck = createDeferred();
+    const { controller: cRace, getState: getRaceState } = createHarness({
+      initial: {
+        authLoading: false,
+        authenticated: true,
+        authRequired: true,
+        user: { id: 'u1', username: 'op', role: 'operator' }
+      },
+      fetchCurrentUserFn: vi.fn(() => pendingCheck.promise),
+      logoutUserFn: vi.fn(async () => ({ status: 'success' }))
+    });
+
+    const revokePromise = cRace.handleRevoked({ message: 'Unauthorized: role changed.' });
+    const logoutPromise = cRace.logout();
+    pendingCheck.resolve({
+      data: { authenticated: true, authRequired: true, user: { id: 'u1', role: 'viewer' } }
+    });
+    await Promise.all([revokePromise, logoutPromise]);
+
+    expect(getRaceState().authenticated).toBe(false);
+    expect(getRaceState().user).toBeNull();
+    expect(getRaceState().authNotice).toBe('You have been signed out.');
+  });
 });

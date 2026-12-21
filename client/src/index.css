@@ -161,6 +161,14 @@ body {
   padding: 0 6px;
 }
 
+.sidebar-socket-error {
+  padding: 4px 6px 0;
+  color: #fca5a5;
+  font-size: 0.72rem;
+  line-height: 1.3;
+  word-break: break-word;
+}
+
 /* Main Area & Topbar */
 .main-area {
   flex: 1;
