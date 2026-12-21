@@ -1076,3 +1076,54 @@ The following tasks remain pending and will proceed once the compiler contract i
 - TLS termination is still external to `client/nginx.conf` (use a TLS-terminating proxy/LB with `TRUST_PROXY=2`, `CLIENT_URL=https://...`, and `COOKIE_SECURE=true`).
 - In `docker-compose.yml`, the `mongo` healthcheck uses `db.adminCommand('ping').ok` (exits non-zero when unreachable); wrapping it in `quit(db.adminCommand('ping').ok ? 0 : 1)` would additionally guard against a hypothetical `{ ok: 0 }` response.
 - Rate limits and Socket.IO broadcasts remain in-memory per process; multi-replica scaling requires Redis + Socket.IO Redis adapter.
+
+---
+
+## Checkpoint 7 — Docker Compose End-to-End Runtime & Deployment Smoke Testing (22 December 2026)
+
+| Metadata | Details |
+| :--- | :--- |
+| **Activity** | Checkpoint 7 (Zero-Dependency Docker Compose Runtime Smoke Test Script, GitHub Actions Smoke-Test Job, Security Verification, Documentation & Full Regression) |
+| **Branch** | `kajal-backend` |
+| **Base Commit** | `d37f24a` |
+| **Status** | Implemented; local checks passed; live Docker runtime verification pending GitHub Actions |
+
+### Completed Work
+1. **Docker Compose Runtime Smoke Test Script (`scripts/smoke-test-docker.mjs`)**:
+   - Implemented a zero-dependency Node.js 22 ESM script runnable both in GitHub Actions and locally (`node scripts/smoke-test-docker.mjs`).
+   - Generates ephemeral synthetic credentials at runtime (`crypto.randomBytes`, masked via `::add-mask::` in GitHub Actions), writes them to a temporary `.env` file outside the repo (`os.tmpdir()`, mode `0600` on POSIX/Linux; Windows mode bits alone do not guarantee restrictive ACLs), and passes `--env-file` to every `docker compose` call with an isolated `COMPOSE_PROJECT_NAME`.
+   - Verifies with bounded health-check, build, and HTTP/WebSocket timeouts:
+     - `docker compose config --quiet` succeeds with ephemeral test values.
+     - `docker compose up -d --build` builds and starts `mongo`, `backend`, and `frontend`, and all three reach `running`/`healthy`.
+     - Container security posture and isolation: `mongo` (`:27017`) and `backend` (`:5000`) have no published host ports (`docker compose port` empty + `docker inspect` `HostConfig.PortBindings` empty); `backend` (`USER node`) and `frontend` (`USER nginx`) run with non-zero UID, `ReadonlyRootfs=true` (confirmed root write fails), `CapDrop` includes `ALL`, and `no-new-privileges:true`; `mongo` has `no-new-privileges:true`.
+     - Frontend via Nginx: `GET /nginx-health` → `200 healthy`, `GET /` → `200` SPA HTML with `nosniff`, `DENY`, `CSP`, and `no-store`, immutable `/assets/*.js` returns `200` with `Cache-Control: immutable`, and `GET /.env` → `403`.
+     - Backend health & MongoDB connectivity via Nginx: `GET /health` → `200` (`status: "OK"`, `database.status: "connected"`, `environment: "production"`, `nosniff`, no `X-Powered-By`).
+     - REST API proxy, auth & session security: anonymous `GET /api/auth/me` → `authenticated: false, authRequired: true`; anonymous `GET /api/telemetry` → `401`; `POST /api/auth/login` → `200` with `HttpOnly; SameSite=Lax` `nf_auth` cookie; authenticated `GET /api/auth/me`, `POST /api/telemetry` (`201`), `POST /api/rules` (`201`), `PATCH /api/rules/:graphId/activate` (`200`), and `GET /api/rules/:graphId` (`active: true, isLive: true`).
+     - Socket.IO proxy through Nginx: Engine.IO HTTP long-polling (`GET /socket.io/?EIO=4&transport=polling` → `200` with `sid`), anonymous WebSocket `Upgrade` (`101` upgraded, Engine.IO `0{...}`, Socket.IO `40` rejected with `44` `Unauthorized`), and authenticated WebSocket `Upgrade` with `nf_auth` cookie (`101` upgraded, Socket.IO `40` accepted with `sid`).
+     - Container restarts & MongoDB persistence: verifies `docker compose restart backend frontend` AND full container recreation (`docker compose down --remove-orphans` without `-v`, followed by `docker compose up -d`) recover all services healthy with persisted telemetry reading intact and active rule re-hydrated (`isLive: true`).
+     - Log secret scan: verifies none of the generated synthetic credentials, `MONGODB_URI`, or login token appear in `docker compose logs --no-color`, and redacts any sensitive values in failure diagnostics.
+     - Best-effort cleanup: the finally block attempts docker compose down -v --remove-orphans --timeout 15 and removes the temporary environment directory. GitHub Actions also provides a label-based fallback cleanup step.
+2. **GitHub Actions CI Extension (`.github/workflows/ci.yml`)**:
+   - Added `docker-smoke-test` job (`name: Docker Compose Runtime Smoke Test`, `timeout-minutes: 15`, `needs: [docker-compose]`) with isolated `COMPOSE_PROJECT_NAME: nexusflow-smoke-${{ github.run_id }}-${{ github.run_attempt }}` and `SMOKE_APP_PORT: '18080'`.
+   - Added an `if: always()` label-based fallback cleanup step (`docker ps/volume/network` filtered by `label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}`) so resources are cleaned up even if a job is cancelled or times out without requiring `:?` Compose env vars.
+   - No automatic production deployment was added; `docker-compose.yml`, Dockerfiles, `client/nginx.conf`, auth/RBAC, and container security hardening remain untouched.
+3. **Documentation (`README.md`, `server/README.md`, `docs/context/06_PROGRESS_LOG.md`)**:
+   - Updated test suite counts (`17` → `18` backend suites, `63` → `70` frontend tests) to match current branch state, documented `scripts/smoke-test-docker.mjs` and the `docker-smoke-test` CI job, and explicitly separated locally verified checks from GitHub Actions checks.
+
+### Verification Commands & Results
+- **Locally Verified**:
+  - **Backend Tests (`npm.cmd test` against isolated temporary `mongod` v9.0)**: **18 suites, 930 assertions passed, 0 failed** (`exit 0`).
+  - **Frontend Tests (`cd client; npm.cmd test`)**: **11 test files, 70 tests passed, 0 failed** (`exit 0`).
+  - **Frontend Production Build (`cd client; VITE_API_BASE_URL=/ VITE_SOCKET_URL=/ npm.cmd run build`)**: **Passed** (`1706` modules transformed, `exit 0`; `dist/` secret scan found `0` hits for `VITE_API_KEY`, `X-API-Key`, `localStorage`, or `sessionStorage`).
+  - **Smoke Script Syntax (`node --check scripts/smoke-test-docker.mjs`)**: **Passed (`exit 0`)**.
+  - **CI Workflow YAML Validation (PyYAML)**: **Valid** (`jobs: backend, frontend, docker-compose, docker-build, docker-smoke-test`, `exit 0`).
+  - **Docker Compose Config Validation**: **Passed (`exit 0`)** with synthetic env vars; **fail-fast verified (`exit 1`)** when required env vars are missing.
+  - **Whitespace / Formatting (`git diff --check`)**: **Clean (`exit 0`)**.
+- **Not Executed Locally (GitHub Actions Checks)**:
+  - **Docker Image Builds (`backend`, `frontend`)**, **`nginx -t` inside `nginxinc/nginx-unprivileged:1.27-alpine`**, and **live `docker-smoke-test` execution**: Not executed locally because Docker Desktop Linux Engine (`//./pipe/dockerDesktopLinuxEngine`) is not running on this Windows host (Docker CLI `29.9.2` and Docker Compose `v5.6.1` are installed). These run automatically on `ubuntu-latest` in GitHub Actions upon push to `kajal-backend` or PR to `main`.
+
+### Known Limitations & Remaining Items
+- Live execution of `scripts/smoke-test-docker.mjs` has not yet been observed against a running Docker daemon on this host; confirm the first GitHub Actions run of `docker-smoke-test` after pushing (or start Docker Desktop and run `node scripts/smoke-test-docker.mjs` locally).
+- Smoke test uses `COOKIE_SECURE=false` against isolated plain-HTTP `http://127.0.0.1:18080` (matching `.env.docker.example` guidance); HTTPS TLS termination and `Secure` cookie transmission over TLS remain external to the Compose stack.
+- Socket.IO smoke probe verifies polling handshake, WebSocket `Upgrade`, anonymous auth rejection, and authenticated `CONNECT` ack; it does not send live `telemetry:send` frames over WebSocket inside the Compose test (already covered by `server/tests/socket.test.js` and `e2eRecovery.test.js`).
+- Single-instance in-memory rate limiting and Socket.IO broadcasts remain unchanged.

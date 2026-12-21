@@ -80,7 +80,9 @@ NexusFlow/
 ├── LICENSE                                # ISC License
 ├── .github/
 │   └── workflows/
-│       └── ci.yml                         # GitHub Actions CI (tests, build, Compose/Nginx, Docker builds)
+│       └── ci.yml                         # GitHub Actions CI (tests, build, Compose/Nginx, Docker builds & smoke test)
+├── scripts/
+│   └── smoke-test-docker.mjs              # End-to-end Docker Compose runtime smoke test (zero external deps)
 ├── docker-compose.yml                     # Production stack (MongoDB, backend, frontend/Nginx)
 ├── .env.docker.example                    # Docker Compose production environment template
 ├── shared/
@@ -114,7 +116,7 @@ NexusFlow/
 │   │   │                                  # notificationLog, socketManager
 │   │   └── validators/
 │   │       └── telemetryValidator.js      # Pure telemetry & batch payload validators
-│   └── tests/                             # 17 automated backend test suites
+│   └── tests/                             # 18 automated backend test suites
 └── client/
     ├── Dockerfile                         # Multi-stage Vite build + unprivileged Nginx image
     ├── .dockerignore                      # Excludes .env, node_modules, dist, tests from image context
@@ -398,7 +400,7 @@ The **Rules** page (`client/src/pages/RulesPage.jsx`) is lazy-loaded on demand v
 
 ## 11. Testing Instructions
 
-### Backend Tests (17 suites, requires MongoDB running)
+### Backend Tests (18 suites, requires MongoDB running)
 ```powershell
 cd d:\NexusFlow\server
 npm.cmd test
@@ -412,7 +414,7 @@ Additional targeted backend scripts:
 - `npm.cmd run test:phase1` / `test:phase2` / `test:phase3` / `test:rest` / `test:hydration`
 - `npm.cmd run benchmark` — Runs `scripts/loadTest.js` bulk telemetry throughput benchmark (direct and `--mode=buffered`).
 
-### Frontend Tests & Production Build (11 test files, 63 tests)
+### Frontend Tests & Production Build (11 test files, 70 tests)
 ```powershell
 cd d:\NexusFlow\client
 npm.cmd test
@@ -424,13 +426,20 @@ Automated CI runs on every push to `kajal-backend` and every pull request target
 
 | Job | Timeout | Automated Checks |
 | :--- | :---: | :--- |
-| **Backend Tests (Node 22 + MongoDB 7)** | 15 min | `mongo:7` service container with `mongosh` ping health check, `npm ci` (lockfile-enforced with npm cache), and full `server` test suite (17 suites) |
+| **Backend Tests (Node 22 + MongoDB 7)** | 15 min | `mongo:7` service container with `mongosh` ping health check, `npm ci` (lockfile-enforced with npm cache), and full `server` test suite (18 suites) |
 | **Frontend Tests & Production Build** | 10 min | `npm ci` (lockfile-enforced with npm cache), Vitest + RTL suite (`npm test`), and Vite production build using reverse-proxy paths (`VITE_API_BASE_URL=/`, `VITE_SOCKET_URL=/`) |
 | **Docker Compose & Nginx Validation** | 5 min | Verifies `docker-compose.yml` fails fast when required secrets are missing, passes `config --quiet` using ephemeral `openssl rand` values (masked, never hardcoded), and checks `client/nginx.conf` syntax via `nginx -t` inside `nginxinc/nginx-unprivileged:1.27-alpine` |
 | **Docker Image Build (`backend`, `frontend`)** | 15 min | Matrix Buildx build (`push: false`, `fail-fast: false`, BuildKit GHA caching) for `server/Dockerfile` and `client/Dockerfile` |
+| **Docker Compose Runtime Smoke Test** | 15 min | Runs `node scripts/smoke-test-docker.mjs` (`needs: docker-compose`) with ephemeral synthetic credentials (temp env file using mode `0600` on POSIX/Linux — Windows mode bits alone do not guarantee restrictive ACLs — masked in logs): builds & starts the full stack, waits for all 3 health checks, verifies non-root/`read_only`/`cap_drop: [ALL]`/`no-new-privileges`/unexposed internal ports, tests Nginx SPA + headers + dotfile blocking, `/health` + MongoDB connectivity, REST API auth/`HttpOnly` cookie/telemetry/rule activation, Socket.IO HTTP polling + WebSocket `Upgrade` (anonymous rejection & authenticated `CONNECT`), container restarts & full container recreation (`mongo_data` persistence + active rule hydration), scans logs for leaked secrets, and performs best-effort cleanup (`finally` block + `if: always()` label-based fallback) |
 
-- **Required GitHub Actions Configuration**: No repository secrets are required to run CI. All validation values are generated ephemerally per job run and masked in logs. Optionally configure branch protection rules on `main` to require all four CI jobs to pass before merging.
-- **Docker Validation Status**: Static inspection, `docker compose config --quiet` (valid + missing-secret fail-fast), and container build-context checks pass locally. Live local image builds, container startup, live health checks, Nginx reverse-proxy tests, Socket.IO-over-Nginx tests, persistent volume checks, and restart tests depend on a running Docker Engine (they are not executed on hosts where Docker Desktop Linux Engine is stopped); GitHub Actions CI runs `nginx -t` and both Docker image builds on `ubuntu-latest` runners.
+- **Required GitHub Actions Configuration**: No repository secrets are required to run CI. All validation and smoke-test credentials are generated ephemerally per run and masked in logs. Optionally configure branch protection rules on `main` to require all five CI jobs to pass before merging.
+- **Run Smoke Test Locally (requires running Docker Engine + Node 22)**:
+  ```powershell
+  node scripts/smoke-test-docker.mjs
+  ```
+- **Verification Status (Local vs. GitHub Actions)**:
+  - **Locally verified**: Backend suite (18 suites, 930 assertions), frontend suite (11 files, 70 tests), Vite reverse-proxy production build, `scripts/smoke-test-docker.mjs` syntax check, `.github/workflows/ci.yml` YAML validation, and `docker compose config --quiet` (valid + missing-secret fail-fast).
+  - **GitHub Actions checks (not executed locally because Docker Desktop Linux Engine is stopped on this Windows host)**: `nginx -t` inside `nginxinc/nginx-unprivileged:1.27-alpine`, Buildx image builds (`backend` and `frontend`), and the live `docker-smoke-test` runtime job (container startup, health checks, live Nginx/API/Socket.IO proxying, container restarts, and `mongo_data` persistence).
 
 ---
 

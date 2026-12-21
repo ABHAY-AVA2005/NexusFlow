@@ -177,3 +177,41 @@ jobs:
           load: false
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+  docker-smoke-test:
+    name: Docker Compose Runtime Smoke Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [docker-compose]
+
+    env:
+      COMPOSE_PROJECT_NAME: nexusflow-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+      SMOKE_APP_PORT: '18080'
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run Docker Compose end-to-end runtime smoke test
+        run: node scripts/smoke-test-docker.mjs
+
+      - name: Ensure Compose stack cleanup (fallback)
+        if: always()
+        run: |
+          CONTAINERS="$(docker ps -aq --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}")"
+          if [ -n "${CONTAINERS}" ]; then
+            docker rm -f ${CONTAINERS} >/dev/null 2>&1 || true
+          fi
+          VOLUMES="$(docker volume ls -q --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}")"
+          if [ -n "${VOLUMES}" ]; then
+            docker volume rm -f ${VOLUMES} >/dev/null 2>&1 || true
+          fi
+          NETWORKS="$(docker network ls -q --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}")"
+          if [ -n "${NETWORKS}" ]; then
+            docker network rm ${NETWORKS} >/dev/null 2>&1 || true
+          fi
