@@ -84,6 +84,7 @@ NexusFlow/
 ├── scripts/
 │   └── smoke-test-docker.mjs              # End-to-end Docker Compose runtime smoke test (zero external deps)
 ├── docker-compose.yml                     # Production stack (MongoDB, backend, frontend/Nginx)
+├── docker-compose.redis.yml               # Opt-in internal Redis overlay (distributed scaling)
 ├── .env.docker.example                    # Docker Compose production environment template
 ├── shared/
 │   └── graph-schema.json                  # Shared JSON schema for visual rule graphs
@@ -116,7 +117,7 @@ NexusFlow/
 │   │   │                                  # notificationLog, socketManager
 │   │   └── validators/
 │   │       └── telemetryValidator.js      # Pure telemetry & batch payload validators
-│   └── tests/                             # 18 automated backend test suites
+│   └── tests/                             # 19 automated backend test suites
 └── client/
     ├── Dockerfile                         # Multi-stage Vite build + unprivileged Nginx image
     ├── .dockerignore                      # Excludes .env, node_modules, dist, tests from image context
@@ -403,7 +404,7 @@ The **Rules** page (`client/src/pages/RulesPage.jsx`) is lazy-loaded on demand v
 
 ## 11. Testing Instructions
 
-### Backend Tests (18 suites, requires MongoDB running)
+### Backend Tests (19 suites, requires MongoDB running)
 ```powershell
 cd d:\NexusFlow\server
 npm.cmd test
@@ -412,6 +413,7 @@ Additional targeted backend scripts:
 - `npm.cmd run test:p0` — Phase 1 P0 hardening regression suite (prod env validation, `trust proxy`, Socket.IO rate limiting, alert cooldowns, fan-out dedup, rule parity, runtime error DB sync).
 - `npm.cmd run test:auth` — Authentication, RBAC (`admin`, `operator`, `viewer`, `device`), device-scoped API keys, and production JWT enforcement tests.
 - `npm.cmd run test:rules` — Rule CRUD, startup hydration, and Socket.IO rule event tests.
+- `npm.cmd run test:redis` — Redis distributed scaling, fail-closed/OOM handling, dashboard quarantine, MongoDB reconciliation, and (when `REDIS_TEST_URL` is set) live multi-instance tests.
 - `npm.cmd run test:security` — Security headers, rate limiting, API key auth, SSRF blocking, and input validation tests.
 - `npm.cmd run test:e2e` — Real `server.js` child-process E2E lifecycle and restart hydration test.
 - `npm.cmd run test:phase1` / `test:phase2` / `test:phase3` / `test:rest` / `test:hydration`

@@ -16,6 +16,7 @@ const {
   authenticateDeviceKey,
   isTelemetryPayloadAllowedForScope
 } = require('../services/auth.service');
+const { createRateLimitStore } = require('../services/rateLimitStore.service');
 
 /**
  * Constant-time secret comparison using SHA-256 digests so comparison time
@@ -58,12 +59,19 @@ const securityHeaders = (req, res, next) => {
 };
 
 /**
- * Creates a bounded fixed-window in-memory rate limiter middleware.
+ * Creates a bounded fixed-window rate limiter middleware backed by Redis (when
+ * `REDIS_ENABLED=true`) or the in-memory store (default single-instance mode).
+ *
+ * Uses a distinct `keyPrefix` per limiter so endpoints do not collide on IP keys.
+ * Under `fail-closed` (mandatory in production when Redis is enabled), store
+ * failures or Redis OOM return HTTP 503 `RATE_LIMIT_UNAVAILABLE`.
  *
  * @param {object} [options={}]
  * @param {number} [options.windowMs=60000]
  * @param {number} [options.maxRequests=300]
  * @param {number} [options.maxEntries=10000]
+ * @param {string} [options.keyPrefix='http:default:']
+ * @param {object} [options.store] - Optional injected store for deterministic testing.
  * @param {Function} [options.skip]
  */
 const createRateLimiter = (options = {}) => {
@@ -76,59 +84,32 @@ const createRateLimiter = (options = {}) => {
   const maxEntries = Number.isFinite(options.maxEntries) && options.maxEntries > 0
     ? options.maxEntries
     : 10000;
+  const keyPrefix = typeof options.keyPrefix === 'string' && options.keyPrefix.trim()
+    ? options.keyPrefix.trim()
+    : 'http:default:';
   const skip = typeof options.skip === 'function' ? options.skip : null;
+  const ownsStore = !options.store;
+  const store = options.store || createRateLimitStore({
+    maxEntries,
+    sweepIntervalMs: Math.min(windowMs, 60000)
+  });
 
-  const buckets = new Map();
-
-  const cleanupTimer = setInterval(() => {
-    const now = Date.now();
-    for (const [key, entry] of buckets.entries()) {
-      if (entry.resetAt <= now) {
-        buckets.delete(key);
-      }
+  const applyResult = (res, next, result) => {
+    if (result.unavailable) {
+      res.setHeader('Retry-After', String(result.retryAfterSeconds || 5));
+      return res.status(503).json({
+        status: 'error',
+        code: result.code || 'RATE_LIMIT_UNAVAILABLE',
+        message: 'Rate limit service temporarily unavailable. Please retry shortly.'
+      });
     }
-  }, Math.min(windowMs, 60000));
-
-  if (typeof cleanupTimer.unref === 'function') {
-    cleanupTimer.unref();
-  }
-
-  const middleware = (req, res, next) => {
-    if (skip && skip(req)) {
-      return next();
-    }
-
-    const now = Date.now();
-    const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
-    const key = `${clientIp}`;
-
-    let entry = buckets.get(key);
-    if (!entry || entry.resetAt <= now) {
-      if (!entry && buckets.size >= maxEntries) {
-        // Evict oldest entry to guarantee bounded memory
-        const oldestKey = buckets.keys().next().value;
-        if (oldestKey !== undefined) {
-          buckets.delete(oldestKey);
-        }
-      }
-      entry = {
-        count: 0,
-        resetAt: now + windowMs
-      };
-      buckets.set(key, entry);
-    }
-
-    entry.count += 1;
-
-    const remaining = Math.max(0, maxRequests - entry.count);
-    const resetSeconds = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
 
     res.setHeader('RateLimit-Limit', String(maxRequests));
-    res.setHeader('RateLimit-Remaining', String(remaining));
-    res.setHeader('RateLimit-Reset', String(resetSeconds));
+    res.setHeader('RateLimit-Remaining', String(result.remaining));
+    res.setHeader('RateLimit-Reset', String(result.resetSeconds));
 
-    if (entry.count > maxRequests) {
-      res.setHeader('Retry-After', String(resetSeconds));
+    if (!result.allowed) {
+      res.setHeader('Retry-After', String(result.retryAfterSeconds));
       return res.status(429).json({
         status: 'error',
         message: 'Too many requests. Please retry later.'
@@ -138,9 +119,35 @@ const createRateLimiter = (options = {}) => {
     return next();
   };
 
+  const middleware = (req, res, next) => {
+    if (skip && skip(req)) {
+      return next();
+    }
+
+    const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
+    const key = `${keyPrefix}${clientIp}`;
+    const outcome = store.consume(key, windowMs, maxRequests);
+
+    if (outcome && typeof outcome.then === 'function') {
+      return outcome
+        .then((result) => applyResult(res, next, result))
+        .catch(() => {
+          res.setHeader('Retry-After', '5');
+          return res.status(503).json({
+            status: 'error',
+            code: 'RATE_LIMIT_UNAVAILABLE',
+            message: 'Rate limit service temporarily unavailable. Please retry shortly.'
+          });
+        });
+    }
+
+    return applyResult(res, next, outcome);
+  };
+
   middleware.stop = () => {
-    clearInterval(cleanupTimer);
-    buckets.clear();
+    if (ownsStore && typeof store.stop === 'function') {
+      store.stop();
+    }
   };
 
   return middleware;
@@ -274,6 +281,7 @@ const resolvePrincipalFromCredentials = async ({ jwtToken, cookieToken, apiKey, 
         username: user.username,
         email: user.email,
         role: user.role,
+        tokenVersion: currentTokenVersion,
         user: {
           id: String(user._id),
           username: user.username,
@@ -335,6 +343,7 @@ const resolvePrincipalFromCredentials = async ({ jwtToken, cookieToken, apiKey, 
         username: user.username,
         email: user.email,
         role: user.role,
+        tokenVersion: currentTokenVersion,
         user: {
           id: String(user._id),
           username: user.username,

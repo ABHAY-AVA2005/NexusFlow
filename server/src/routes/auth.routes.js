@@ -17,6 +17,7 @@ const { authenticateRequest, createRateLimiter } = require('../middleware/securi
 const authRateLimiter = createRateLimiter({
   windowMs: config.rateLimitWindowMs,
   maxRequests: config.rateLimitAuthMax,
+  keyPrefix: 'http:auth:',
   skip: () => !config.rateLimitEnabled
 });
 

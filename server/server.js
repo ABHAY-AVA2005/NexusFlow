@@ -23,6 +23,7 @@ const alertRoutes = require('./src/routes/alert.routes');
 const { notFoundHandler, errorHandler } = require('./src/middleware/errorHandler');
 const { securityHeaders, createRateLimiter, authenticateRequest } = require('./src/middleware/security');
 const { bootstrapAdminUser } = require('./src/services/auth.service');
+const { initRedis, closeRedis } = require('./src/services/redis.service');
 const { initializeSocket } = require('./src/services/socketManager');
 const { hydrateRules } = require('./src/services/ruleHydration.service');
 const liveRuleRegistry = require('./src/services/liveRuleRegistry.service');
@@ -57,12 +58,14 @@ app.use(express.urlencoded({ extended: true, limit: config.jsonBodyLimit }));
 const telemetryRateLimiter = createRateLimiter({
   windowMs: config.rateLimitWindowMs,
   maxRequests: config.rateLimitTelemetryMax,
+  keyPrefix: 'http:telemetry:',
   skip: () => !config.rateLimitEnabled
 });
 
 const apiRateLimiter = createRateLimiter({
   windowMs: config.rateLimitWindowMs,
   maxRequests: config.rateLimitMaxRequests,
+  keyPrefix: 'http:api:',
   skip: (req) => !config.rateLimitEnabled || req.path.startsWith('/telemetry')
 });
 
@@ -150,6 +153,12 @@ const startServer = async () => {
     // Hydrate persisted active rules into memory before accepting incoming traffic
     await hydrateRules();
 
+    // Initialize optional Redis distributed backing service before binding HTTP/Socket.IO.
+    // Throws on failure (after cleaning up partial clients) so startServer controls teardown.
+    if (config.redisEnabled) {
+      await initRedis();
+    }
+
     // Create an explicit HTTP server so both Express and Socket.IO
     // can share the same port and server instance.
     server = http.createServer(app);
@@ -168,6 +177,26 @@ const startServer = async () => {
     });
   } catch (error) {
     console.error(`Failed to start server: ${error.message}`);
+    // Controlled startup cleanup before exiting (services never call process.exit directly)
+    try {
+      if (io) await io.close();
+      else if (server && server.listening) await new Promise((resolve) => server.close(resolve));
+    } catch (_) {}
+    try { liveRuleRegistry.clearRegistry(); } catch (_) {}
+    try { await telemetryBatcher.shutdown(); } catch (_) {}
+    try { telemetryRateLimiter.stop(); } catch (_) {}
+    try { apiRateLimiter.stop(); } catch (_) {}
+    try {
+      if (typeof authRoutes.stopRateLimiter === 'function') {
+        authRoutes.stopRateLimiter();
+      }
+    } catch (_) {}
+    try { await closeRedis(); } catch (_) {}
+    try {
+      if (mongoose.connection && mongoose.connection.readyState !== 0) {
+        await mongoose.connection.close();
+      }
+    } catch (_) {}
     process.exit(1);
   }
 };
@@ -235,6 +264,20 @@ const gracefulShutdown = async (signal) => {
       console.error(`Error flushing pending alerts during shutdown: ${alertErr.message}`);
     }
 
+    telemetryRateLimiter.stop();
+    apiRateLimiter.stop();
+    if (typeof authRoutes.stopRateLimiter === 'function') {
+      authRoutes.stopRateLimiter();
+    }
+
+    // Step 3c: Close Redis clients after stopping Socket.IO & rate limiters
+    try {
+      await closeRedis();
+      console.log('Redis connections closed.');
+    } catch (redisErr) {
+      console.error(`Error closing Redis connections during shutdown: ${redisErr.message}`);
+    }
+
     // Step 4: Close MongoDB connection gracefully
     try {
       if (mongoose.connection && mongoose.connection.readyState !== 0) {
@@ -243,12 +286,6 @@ const gracefulShutdown = async (signal) => {
       }
     } catch (dbErr) {
       console.error(`Error closing MongoDB connection during shutdown: ${dbErr.message}`);
-    }
-
-    telemetryRateLimiter.stop();
-    apiRateLimiter.stop();
-    if (typeof authRoutes.stopRateLimiter === 'function') {
-      authRoutes.stopRateLimiter();
     }
 
     clearTimeout(forceExitTimer);

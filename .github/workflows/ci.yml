@@ -33,6 +33,16 @@ jobs:
           --health-timeout 5s
           --health-retries 5
           --health-start-period 10s
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+          --health-start-period 5s
 
     defaults:
       run:
@@ -41,6 +51,7 @@ jobs:
     env:
       MONGODB_URI: mongodb://127.0.0.1:27017/nexusflow
       CLIENT_URL: http://localhost:3000
+      REDIS_TEST_URL: redis://127.0.0.1:6379
 
     steps:
       - name: Check out repository
@@ -128,6 +139,18 @@ jobs:
           JWT_SECRET="${JWT_VAL}" \
           docker compose -f docker-compose.yml config --quiet
           echo "Verified: docker-compose.yml configuration is valid."
+
+          REDIS_PASS="$(openssl rand -hex 24)"
+          echo "::add-mask::${REDIS_PASS}"
+          MONGO_INITDB_ROOT_USERNAME="${MONGO_USER}" \
+          MONGO_INITDB_ROOT_PASSWORD="${MONGO_PASS}" \
+          MONGODB_URI="mongodb://${MONGO_USER}:${MONGO_PASS}@mongo:27017/nexusflow?authSource=admin" \
+          CLIENT_URL="https://ci.example.com" \
+          JWT_SECRET="${JWT_VAL}" \
+          REDIS_PASSWORD="${REDIS_PASS}" \
+          REDIS_URL="redis://:${REDIS_PASS}@redis:6379" \
+          docker compose -f docker-compose.yml -f docker-compose.redis.yml config --quiet
+          echo "Verified: docker-compose.redis.yml overlay configuration is valid."
 
       - name: Validate Nginx reverse-proxy configuration syntax
         run: |

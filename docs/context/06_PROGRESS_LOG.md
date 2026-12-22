@@ -1167,3 +1167,52 @@ The following tasks remain pending and will proceed once the compiler contract i
 - **Smoke-Test Unit Tests (`node --test scripts/smoke-test-docker.test.mjs`)**: **4 passed, 0 failed** (`exit 0`).
 - **Formatting (`git diff --check`)**: **Clean (`exit 0`)**.
 - **Note**: Live Docker Engine image builds and `docker-smoke-test` execution remain pending on GitHub Actions (Docker Desktop Linux Engine is stopped on this Windows host).
+
+---
+
+## Checkpoint 9 — Optional Redis Distributed Rate Limiting, Socket.IO Adapter & Quarantine-Backed Revocation (22 December 2026)
+
+| Metadata | Details |
+| :--- | :--- |
+| **Activity** | Checkpoint 9 (`redis` + `@socket.io/redis-adapter`, Atomic Lua Rate-Limit Store, Fail-Closed/`noeviction` OOM Handling, Cross-Instance Revocation Pub/Sub + MongoDB Reconciliation + Dashboard Quarantine, Opt-In `docker-compose.redis.yml`, CI & Tests) |
+| **Branch** | `kajal-backend` |
+| **Base Commit** | `fb5545a` |
+| **Status** | Implemented; local checks passed (19 suites, 1,043 assertions); live Redis Test 6 and live Docker Redis runtime verification pending GitHub Actions |
+
+### Completed Work
+1. **Dependencies & Configuration (`server/package.json`, `server/package-lock.json`, `server/src/config/env.js`, `server/.env.example`, `.env.docker.example`)**:
+   - Installed `redis` (`^6.4.0`) and `@socket.io/redis-adapter` (`^8.3.0`).
+   - Added `REDIS_ENABLED` (default `false`), `REDIS_URL`, `REDIS_KEY_PREFIX` (`nf:`), `REDIS_CONNECT_TIMEOUT_MS` (`3000`), `REDIS_COMMAND_TIMEOUT_MS` (`500`), `REDIS_RATE_LIMIT_FAILURE_MODE` (`fail-closed` default and mandatory in production when Redis is enabled; `fallback-memory`/`fail-open` allowed only in dev/test), `SOCKET_REVOCATION_RECONCILE_INTERVAL_MS` (`15000` target), and `SOCKET_REVOCATION_RECONCILE_DEGRADED_INTERVAL_MS` (`2000` target; explicitly not an unconditional maximum).
+2. **Redis Client & Atomic Rate-Limit Store (`server/src/services/redis.service.js`, `server/src/services/rateLimitStore.service.js`)**:
+   - Implemented shared command/pub/sub Redis client management with redacted error logging, bounded connect/quit timeouts (`withTimeoutNoUnhandled()` preventing late-rejection `unhandledRejection`s), single stable `_revocationMessageListener` with consolidated `'ready'` reconnect signaling (no duplicate Pub/Sub listeners across reconnects), revocation channel Pub/Sub with schema validation (`principalKey` matching `/^(user|deviceKey):.+$/`), and controlled startup cleanup (`initRedis()` closes partial clients and throws; never calls `process.exit()`).
+   - Implemented atomic fixed-window Lua script (`INCR` + `PEXPIRE` on first hit + `PTTL`) with guarded `client.eval()` timeout handling, explicit `noeviction` OOM detection (`/OOM command not allowed/i`, `oomErrorCount`), `fail-closed` HTTP `503` / Socket.IO `RATE_LIMIT_UNAVAILABLE` enforcement, and distinct `keyPrefix` isolation (`http:telemetry:`, `http:api:`, `http:auth:`, `ws:client:`).
+3. **Middleware, Server Lifecycle & Health (`server/src/middleware/security.js`, `server/src/routes/auth.routes.js`, `server/server.js`, `server/src/controllers/health.controller.js`)**:
+   - Stored `tokenVersion` on user principals in `resolvePrincipalFromCredentials()`.
+   - Refactored `createRateLimiter()` and `createSocketRateLimiter()` to use `createRateLimitStore()` while preserving existing `RateLimit-*` / `Retry-After` headers and single-instance defaults.
+   - Wired `initRedis()` into `startServer()` with controlled startup teardown on error and `closeRedis()` into `gracefulShutdown()`.
+   - Kept single-instance `/health` payload unchanged; when `REDIS_ENABLED=true`, reports `redis` health and returns `503` when Redis is disconnected under `production` / `fail-closed`.
+4. **Socket.IO Redis Adapter, Revocation & Degraded-Mode Dashboard Quarantine (`server/src/services/socketManager.js`)**:
+   - Attached `@socket.io/redis-adapter` when Redis is enabled and ready.
+   - Combined immediate Redis Pub/Sub revocation notifications with bounded periodic MongoDB reconciliation (`reconcileActiveSocketPrincipals()`) verifying `User` (`active`, `role`, `tokenVersion`) and `DeviceKey` (`active`, `expiresAt`).
+   - Added degraded-mode dashboard room quarantine (`quarantineDashboardRoom()` / `restoreVerifiedDashboardSockets()`): removes active and newly connected dashboard sockets from `DASHBOARD_ROOM` whenever revocation sync becomes unreliable or MongoDB reconciliation fails, keeps `_dashboardQuarantined = true` while `_quarantinedDashboardSockets.size > 0`, skips sockets joining after the query snapshot (keeping them quarantined without false disconnect), counts only genuinely restored sockets in `restoredCount`, and blocks all protected outgoing broadcasts until MongoDB authorization verification succeeds.
+   - Preserved delayed-handshake `authStartedAtNs` / `wasRevokedSince()` protection in both `io.use()` and `io.on('connection')`.
+   - Kept `disconnectUserSockets()` / `disconnectDeviceKeySockets()` backward-compatible while adding `revokeUserSocketsDistributed()` / `revokeDeviceKeySocketsDistributed()`.
+5. **Opt-In Redis Overlay & CI (`docker-compose.redis.yml`, `.github/workflows/ci.yml`)**:
+   - Added hardened internal-only `docker-compose.redis.yml` (`redis:7-alpine`, `user: redis`, no host port binding, escaped `requirepass` written to mode-`0600` tmpfs `/tmp/redis.conf` with `exec redis-server /tmp/redis.conf` as PID 1 so passwords stay off process `argv`, `REDISCLI_AUTH` healthcheck, `--save ""`, `--appendonly no`, `--maxmemory ${REDIS_MAXMEMORY:-128mb}`, `--maxmemory-policy noeviction`, `read_only: true`, `/tmp` & `/data` `tmpfs`, `cap_drop: [ALL]`, `no-new-privileges:true`, hardcoded `REDIS_RATE_LIMIT_FAILURE_MODE: fail-closed`).
+   - Added `redis:7-alpine` service container (`REDIS_TEST_URL`) to the CI `backend` job and added overlay config validation to `docker-compose` job.
+6. **Tests (`server/tests/redisScaling.test.js`)**:
+   - Added 58 local assertions covering env validation, credential redaction, controlled `initRedis()` failure cleanup, `keyPrefix` isolation, `fail-closed` `503`, dev `fallback-memory`/`fail-open`, Redis `OOM` handling, `/health` compatibility, dashboard quarantine, mid-reconciliation new-socket quarantine preservation, MongoDB reconciliation (valid/disabled/deleted/role-changed/`tokenVersion`-bumped users and revoked/expired device keys), failed DB reconciliation keeping sockets quarantined, restoration of verified sockets, delayed-handshake protection, multiple Redis reconnect cycles without duplicate listeners, `Promise.race()` late-rejection safety (`0` `unhandledRejection`s), and Socket.IO fail-closed `RATE_LIMIT_UNAVAILABLE` blocking.
+   - Added live multi-instance Redis test block (Test 6: shared HTTP quota, cross-instance Socket.IO broadcasts, shared `ws:client:` quota, cross-instance Pub/Sub revocation) executed automatically when `REDIS_TEST_URL` is set in GitHub Actions.
+
+### Verification Commands & Results
+- **Backend Tests (`cd server; npm.cmd test` vs. temporary `mongod` v9.0, `REDIS_ENABLED=false`)**: **19 suites, 1,043 assertions passed, 0 failed** (`exit 0`; `redisScaling.test.js`: `58/58` passed; Test 6 live Redis skipped locally without `REDIS_TEST_URL`).
+- **Frontend Tests (`cd client; npm.cmd test`)**: **11 test files, 70 tests passed, 0 failed** (`exit 0`).
+- **Frontend Production Build (`cd client; VITE_API_BASE_URL=/ VITE_SOCKET_URL=/ npm.cmd run build`)**: **Passed** (`1,706` modules transformed, `exit 0`).
+- **Docker Compose Config Validation**: Base `docker-compose.yml` **passed (`exit 0`)**; overlay `-f docker-compose.yml -f docker-compose.redis.yml` **passed (`exit 0`)** with synthetic env and **failed fast (`exit 1`)** when `REDIS_PASSWORD`/`REDIS_URL` are missing.
+- **Smoke-Test Unit Tests (`node --test scripts/smoke-test-docker.test.mjs`)**: **4 passed, 0 failed** (`exit 0`).
+- **CI YAML Validation (PyYAML) & `git diff --check`**: **Valid / Clean (`exit 0`)**.
+
+### Limitations / Pending Verification
+- **Live Redis Test 6 is pending GitHub Actions** (`REDIS_TEST_URL` was unset locally and no Redis server is installed on this Windows host; live `redis@6.4.0` + `@socket.io/redis-adapter@8.3.0` interop will execute against `redis:7-alpine` in CI).
+- **Live Docker Redis runtime verification is pending** (including live execution of the `/tmp/redis.conf` PID 1 entrypoint in `docker-compose.redis.yml`, image builds, and `docker-smoke-test`).
+- **Local Docker Desktop Linux Engine was unavailable** (`//./pipe/dockerDesktopLinuxEngine` not running on this Windows host).

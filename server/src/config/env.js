@@ -152,6 +152,38 @@ const resolveAuthRequired = (targetEnv = process.env) => {
   return hasJwtSecret || hasApiKey;
 };
 
+const ALLOWED_REDIS_FAILURE_MODES = new Set(['fail-closed', 'fallback-memory', 'fail-open']);
+
+const isValidRedisUrl = (rawUrl) => {
+  if (!rawUrl || !/^rediss?:\/\//i.test(rawUrl)) {
+    return false;
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    return (parsed.protocol === 'redis:' || parsed.protocol === 'rediss:') && Boolean(parsed.hostname);
+  } catch (_) {
+    return false;
+  }
+};
+
+const resolveRedisRateLimitFailureMode = (rawValue, envName = 'development') => {
+  const trimmed = rawValue === undefined || rawValue === null ? '' : String(rawValue).trim().toLowerCase();
+  if (!trimmed) {
+    return 'fail-closed';
+  }
+  if (!ALLOWED_REDIS_FAILURE_MODES.has(trimmed)) {
+    throw new Error(
+      'Invalid REDIS_RATE_LIMIT_FAILURE_MODE configuration: expected fail-closed, fallback-memory, or fail-open.'
+    );
+  }
+  if (envName === 'production' && trimmed !== 'fail-closed') {
+    throw new Error(
+      'Invalid REDIS_RATE_LIMIT_FAILURE_MODE in production: distributed mode requires "fail-closed".'
+    );
+  }
+  return trimmed;
+};
+
 /**
  * Validates required production environment variables and rejects insecure configurations
  * before server startup without leaking raw secret values or credentials in errors.
@@ -161,6 +193,12 @@ const validateProductionEnv = (targetEnv = process.env) => {
 
   // Validate TRUST_PROXY syntax in all environments so misconfigurations surface immediately
   resolveTrustProxy(targetEnv.TRUST_PROXY);
+
+  // Validate REDIS_RATE_LIMIT_FAILURE_MODE syntax in all environments
+  const redisEnabled = String(targetEnv.REDIS_ENABLED || '').trim().toLowerCase() === 'true';
+  if (redisEnabled || targetEnv.REDIS_RATE_LIMIT_FAILURE_MODE !== undefined) {
+    resolveRedisRateLimitFailureMode(targetEnv.REDIS_RATE_LIMIT_FAILURE_MODE, envName);
+  }
 
   if (envName !== 'production') {
     return { valid: true };
@@ -214,6 +252,15 @@ const validateProductionEnv = (targetEnv = process.env) => {
     }
   }
 
+  if (redisEnabled) {
+    const redisUrl = targetEnv.REDIS_URL ? String(targetEnv.REDIS_URL).trim() : '';
+    if (!redisUrl) {
+      errors.push('REDIS_URL is required in production when REDIS_ENABLED=true.');
+    } else if (!isValidRedisUrl(redisUrl)) {
+      errors.push('REDIS_URL must be a valid redis:// or rediss:// URL.');
+    }
+  }
+
   if (errors.length > 0) {
     throw new Error(`Production startup blocked: ${errors.join(' ')}`);
   }
@@ -231,6 +278,23 @@ try {
 } catch (err) {
   if (nodeEnv === 'production') {
     trustProxy = false;
+  } else {
+    throw err;
+  }
+}
+
+const redisEnabled = String(process.env.REDIS_ENABLED || '').trim().toLowerCase() === 'true';
+let redisRateLimitFailureMode = 'fail-closed';
+try {
+  if (redisEnabled || process.env.REDIS_RATE_LIMIT_FAILURE_MODE !== undefined) {
+    redisRateLimitFailureMode = resolveRedisRateLimitFailureMode(
+      process.env.REDIS_RATE_LIMIT_FAILURE_MODE,
+      nodeEnv
+    );
+  }
+} catch (err) {
+  if (nodeEnv === 'production') {
+    redisRateLimitFailureMode = 'fail-closed';
   } else {
     throw err;
   }
@@ -277,7 +341,18 @@ const config = {
   alertNotificationMaxRetries: parseNonNegativeInt(process.env.ALERT_NOTIFICATION_MAX_RETRIES, 3),
   alertNotificationBackoffMs: parsePositiveInt(process.env.ALERT_NOTIFICATION_BACKOFF_MS, 250),
   alertSmsEnabled: process.env.ALERT_SMS_ENABLED === 'true',
-  alertSmsRecipients: parseList(process.env.ALERT_SMS_RECIPIENTS)
+  alertSmsRecipients: parseList(process.env.ALERT_SMS_RECIPIENTS),
+  redisEnabled,
+  redisUrl: process.env.REDIS_URL ? String(process.env.REDIS_URL).trim() : '',
+  redisKeyPrefix: process.env.REDIS_KEY_PREFIX ? String(process.env.REDIS_KEY_PREFIX).trim() : 'nf:',
+  redisConnectTimeoutMs: parsePositiveInt(process.env.REDIS_CONNECT_TIMEOUT_MS, 3000),
+  redisCommandTimeoutMs: parsePositiveInt(process.env.REDIS_COMMAND_TIMEOUT_MS, 500),
+  redisRateLimitFailureMode,
+  socketRevocationReconcileIntervalMs: parsePositiveInt(process.env.SOCKET_REVOCATION_RECONCILE_INTERVAL_MS, 15000),
+  socketRevocationReconcileDegradedIntervalMs: parsePositiveInt(
+    process.env.SOCKET_REVOCATION_RECONCILE_DEGRADED_INTERVAL_MS,
+    2000
+  )
 };
 
 Object.defineProperty(config, 'validateProductionEnv', {
@@ -292,6 +367,11 @@ Object.defineProperty(config, 'resolveAuthRequired', {
 
 Object.defineProperty(config, 'resolveTrustProxy', {
   value: resolveTrustProxy,
+  enumerable: false
+});
+
+Object.defineProperty(config, 'resolveRedisRateLimitFailureMode', {
+  value: resolveRedisRateLimitFailureMode,
   enumerable: false
 });
 
