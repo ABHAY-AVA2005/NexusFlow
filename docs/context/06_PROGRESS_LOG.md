@@ -1225,7 +1225,7 @@ The following tasks remain pending and will proceed once the compiler contract i
 |---|---|
 | **Branch** | `kajal-backend` |
 | **Base Commit** | `f985089` |
-| **Status** | Implemented & Verified Locally (live Redis Test 8 pending GitHub Actions) |
+| **Status** | Implemented & Verified in CI (run `51397962087`, commit `9e46792`) |
 
 ### Completed Work
 1. **Redis Rule Lifecycle Pub/Sub Channel (`server/src/services/redis.service.js`)**:
@@ -1266,13 +1266,44 @@ The following tasks remain pending and will proceed once the compiler contract i
 6. **Pre-fix review artifacts requiring exclusion from Git staging**: Untracked `checkpoint10-review.diff` and `checkpoint10-review-utf8.diff` in the repository root are pre-fix review artifacts and must not be staged or committed.
 
 ### Verification Commands & Results
-- **Targeted Tests (`ruleSync.test.js`, `redisScaling.test.js` vs. temp `mongod` v9.0)**: `ruleSync`: **116/116 passed** (`exit 0`, Test 8 live Redis skipped locally without `REDIS_TEST_URL`); `redisScaling`: **59/59 passed** (`exit 0`, Test 6 live Redis skipped locally without `REDIS_TEST_URL`).
-- **Backend Full Regression (`cd server; npm.cmd test` vs. temp `mongod` v9.0, `REDIS_ENABLED=false`)**: **20 suites, 1,160 assertions passed, 0 failed** (`exit 0`).
-- **Frontend Tests (`cd client; npm.cmd test`)**: **11 test files, 70 tests passed, 0 failed** (`exit 0`).
-- **Frontend Production Build (`cd client; VITE_API_BASE_URL=/ VITE_SOCKET_URL=/ npm.cmd run build`)**: **Passed** (`1,706` modules transformed, `exit 0`).
-- **Docker Compose Config Validation**: Base `docker-compose.yml` **passed (`exit 0`)**; overlay `-f docker-compose.yml -f docker-compose.redis.yml` **passed (`exit 0`)** with synthetic env and **failed fast (`exit 1`)** when `REDIS_PASSWORD`/`REDIS_URL` are missing.
-- **Smoke-Test Unit Tests (`node --test scripts/smoke-test-docker.test.mjs`)**: **4 passed, 0 failed** (`exit 0`).
+- **GitHub Actions CI (Run `51397962087`, commit `9e46792` — all 6/6 jobs passed)**:
+  - Backend (Node 22 + `mongo:7` + `redis:7-alpine`): **20 suites, 1,174 assertions passed, 0 failed** (including `redisScaling.test.js` Test 6 live Redis: **64/64** and `ruleSync.test.js` Test 8 live Redis: **125/125**).
+  - Frontend: **11 test files, 70 tests passed, 0 failed**; Vite production build: **`1,706` modules transformed (`2.42s`)**.
+  - Docker Compose & Nginx: Base + Redis overlay config validation passed, missing-secret fail-fast passed, `nginx -t` passed.
+  - Docker Image Builds: `backend` and `frontend` Buildx images passed.
+  - Base Docker Compose Runtime Smoke Test (`docker-smoke-test`): **9/9 stages passed**.
+- **Locally Verified (Windows host, without Docker Desktop Engine or local Redis server)**:
+  - `ruleSync`: **116/116 passed** (`exit 0`, Test 8 live Redis skipped locally); `redisScaling`: **59/59 passed** (`exit 0`, Test 6 live Redis skipped locally).
+  - Backend Full Regression (`cd server; npm.cmd test` vs. temp `mongod` v9.0, `REDIS_ENABLED=false`): **20 suites, 1,160 assertions passed, 0 failed** (`exit 0`).
+  - Frontend Tests (`cd client; npm.cmd test`): **11 test files, 70 tests passed, 0 failed** (`exit 0`).
+  - Frontend Production Build (`cd client; VITE_API_BASE_URL=/ VITE_SOCKET_URL=/ npm.cmd run build`): **Passed** (`1,706` modules transformed, `exit 0`).
+  - Docker Compose Config Validation: Base `docker-compose.yml` **passed (`exit 0`)**; overlay `-f docker-compose.yml -f docker-compose.redis.yml` **passed (`exit 0`)** with synthetic env and **failed fast (`exit 1`)** when `REDIS_PASSWORD`/`REDIS_URL` are missing.
+  - Smoke-Test Unit Tests (`node --test scripts/smoke-test-docker.test.mjs`): **4 passed, 0 failed** (`exit 0`).
 
-### Limitations / Pending Verification
-- **Live Redis Test 8 (`ruleSync.test.js`) and Test 6 (`redisScaling.test.js`) are pending GitHub Actions** (`REDIS_TEST_URL` unset locally; no local Redis server installed on this Windows host).
-- **Live Docker image builds and Compose smoke tests remain CI-verified** (local Docker Desktop Linux Engine is unavailable on this Windows host).
+### Notes on Pending Checks (Resolved / Superseded by Checkpoint 11)
+- Live Redis Tests 6 & 8, Docker image builds, `nginx -t`, and the base `docker-smoke-test` are **no longer pending** — all passed in GitHub Actions run `51397962087`.
+
+---
+
+## Checkpoint 11 — Deployment & Release Readiness
+
+| Field | Value |
+|---|---|
+| **Branch** | `kajal-backend` |
+| **Base Commit** | `9e46792` |
+| **Status** | Implemented & Verified Locally (new Redis overlay runtime smoke test pending GitHub Actions) |
+
+### Completed Work
+1. **Redis Compose Env Forwarding (`docker-compose.redis.yml`)**:
+   - Added `RULE_SYNC_RECONCILE_INTERVAL_MS: ${RULE_SYNC_RECONCILE_INTERVAL_MS:-15000}` under `services.backend.environment` without altering security settings or base `docker-compose.yml`.
+2. **Redis Overlay Runtime Smoke Test (`scripts/smoke-test-docker-redis.mjs`, `scripts/smoke-test-docker.test.mjs`)**:
+   - Added a dedicated smoke test launching `docker-compose.yml` + `docker-compose.redis.yml` with ephemeral synthetic credentials.
+   - Verifies internal-only isolation (`mongo`, `redis`, `backend` unpublished), Redis non-root/read-only/mode-`0600` `/tmp/redis.conf`/no-password-in-argv/AUTH enforcement, `REDIS_ENABLED=true`, forwarded `RULE_SYNC_RECONCILE_INTERVAL_MS`, `GET /health` (`redis.status === "connected"`, `revocationChannelSubscribed === true`, `ruleLifecycleChannelSubscribed === true`, zero publish/OOM failures), operational REST rule activate/deactivate over Redis, clean `SIGTERM` shutdown (exit code `0`) of `backend` and `redis`, zero leaked secrets in logs, and guaranteed teardown.
+   - Added unit tests for `assertRedisOverlayHealth()` in `scripts/smoke-test-docker.test.mjs`.
+3. **GitHub Actions CI (`.github/workflows/ci.yml`)**:
+   - Added separate `docker-redis-smoke-test` job alongside the preserved `docker-smoke-test` job with fallback Compose cleanup.
+4. **Documentation (`README.md`, `server/README.md`, `docs/context/06_PROGRESS_LOG.md`)**:
+   - Recorded verified Checkpoint 10 CI run `51397962087` results, removed stale CI-pending statements, updated `server/README.md` (20 suites + Redis env vars), and clearly marked the new `docker-redis-smoke-test` job as pending CI execution.
+
+### Pending Verification
+- **GitHub Actions `docker-redis-smoke-test` job** (`scripts/smoke-test-docker-redis.mjs`) awaits its first CI execution once pushed.

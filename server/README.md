@@ -132,6 +132,9 @@ server/
 │   │   ├── liveRuleRegistry.service.js# In-memory active rule subscriptions & scoping
 │   │   ├── ruleHydration.service.js   # Restores persisted active rules on startup
 │   │   ├── alert.service.js           # Alert persistence, dedupe & notification orchestration
+│   │   ├── rateLimitStore.service.js  # Redis/in-memory rate-limit store with fail-closed policy
+│   │   ├── redis.service.js           # Optional Redis client manager & control Pub/Sub channels
+│   │   ├── ruleSync.service.js        # Multi-instance rule lifecycle synchronization & reconciliation
 │   │   ├── webhookNotifier.service.js # Trusted webhook delivery with exponential backoff
 │   │   ├── smsNotifier.service.js     # SMS provider abstraction & MockSmsProvider
 │   │   ├── notificationLog.service.js # Credential/token redaction & delivery logging
@@ -143,7 +146,7 @@ server/
 ├── scripts/
 │   └── loadTest.js                    # Bulk telemetry throughput & latency benchmark
 │
-└── tests/                             # 19 unit, integration, security & process E2E test suites
+└── tests/                             # 20 unit, integration, security & process E2E test suites
 ```
 
 ---
@@ -220,6 +223,15 @@ All environment variables are loaded in `src/config/env.js`.
 | `ALERT_NOTIFICATION_BACKOFF_MS` | Number | `250` | Base retry backoff delay in ms |
 | `ALERT_SMS_ENABLED` | Boolean | `false` | Enables `MockSmsProvider` dispatch |
 | `ALERT_SMS_RECIPIENTS` | String | *(empty)* | Comma-separated mock SMS recipient numbers |
+| `REDIS_ENABLED` | Boolean | `false` | Enables optional Redis distributed rate limiting, Socket.IO adapter, revocation signaling, and rule sync |
+| `REDIS_URL` | String | *(empty)* | `redis://` or `rediss://` connection URL (required in production when `REDIS_ENABLED=true`) |
+| `REDIS_KEY_PREFIX` | String | `nf:` | Prefix isolating Redis keys and Pub/Sub channels |
+| `REDIS_CONNECT_TIMEOUT_MS` | Number | `3000` | Redis client connect & `PING` timeout in milliseconds |
+| `REDIS_COMMAND_TIMEOUT_MS` | Number | `500` | Redis command and rule-lifecycle publish timeout in milliseconds |
+| `REDIS_RATE_LIMIT_FAILURE_MODE` | String | `fail-closed` | Rate-limit failure policy (`production` requires `fail-closed`) |
+| `SOCKET_REVOCATION_RECONCILE_INTERVAL_MS` | Number | `15000` | Target steady-state Socket.IO principal reconciliation interval in ms |
+| `SOCKET_REVOCATION_RECONCILE_DEGRADED_INTERVAL_MS` | Number | `2000` | Target degraded-mode Socket.IO reconciliation interval in ms |
+| `RULE_SYNC_RECONCILE_INTERVAL_MS` | Number | `15000` | Multi-instance rule lifecycle reconciliation interval in ms (clamped to minimum `1000ms`) |
 
 > **Security Note**: Never commit `.env` containing sensitive credentials to Git. `.env` is listed in `.gitignore`.
 
@@ -293,7 +305,7 @@ curl http://localhost:8080/health    # Proxied to backend:5000/health
 - **Proxy Topology (`TRUST_PROXY`)**: `docker-compose.yml` sets `TRUST_PROXY=1` to match the single Nginx hop in `client/nginx.conf`, which forwards `X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`, and `X-Forwarded-Port` for `/api/`, `/health`, and `/socket.io/` (including WebSocket `Upgrade` headers). Set `TRUST_PROXY=2` **only** when another external TLS terminator/load balancer sits in front of Nginx. Never use `TRUST_PROXY=true` or `*`.
 - **Health Checks**: The backend Dockerfile runs an internal Node.js `HEALTHCHECK` against `GET http://127.0.0.1:5000/health` (requires HTTP `200`, meaning MongoDB is connected). Nginx handles `/nginx-health` for its own liveness check and proxies `/health` externally.
 - **Persistent Data & Shutdown**: `docker compose down` sends `SIGTERM` (handled by `server.js` `gracefulShutdown`, `stop_grace_period: 15s`) and preserves the `mongo_data` volume. Only `docker compose down -v` deletes persisted MongoDB data.
-- **Security Constraints**: Only Nginx port `${APP_PORT:-8080}` is published publicly; MongoDB (`:27017`) and backend (`:5000`) remain internal to `nexusflow-internal`. Production startup validation enforces strong `JWT_SECRET`, valid non-wildcard `CLIENT_URL`, `MONGODB_URI`, `AUTH_REQUIRED=true`, `ALERT_WEBHOOK_ALLOW_PRIVATE=false`, and `COOKIE_SECURE=true` for HTTPS origins. Note that in-memory HTTP/Socket.IO rate limits operate per backend instance, and behind Nginx the unauthenticated `socket.handshake.address` fallback sees the Nginx IP (mitigated in production because all sockets must authenticate, so rate limiting keys by `user:<id>` or `deviceKey:<id>`).
+- **Security Constraints**: Only Nginx port `${APP_PORT:-8080}` is published publicly; MongoDB (`:27017`), optional Redis (`:6379`), and backend (`:5000`) remain internal to `nexusflow-internal`. Production startup validation enforces strong `JWT_SECRET`, valid non-wildcard `CLIENT_URL`, `MONGODB_URI`, `AUTH_REQUIRED=true`, `ALERT_WEBHOOK_ALLOW_PRIVATE=false`, and `COOKIE_SECURE=true` for HTTPS origins. When `REDIS_ENABLED=false`, HTTP/Socket.IO rate limits operate per backend instance; enabling `docker-compose.redis.yml` switches rate limiting, Socket.IO broadcasting, revocation signaling, and rule lifecycle sync to Redis (fail-closed on Redis outage). Behind Nginx the unauthenticated `socket.handshake.address` fallback sees the Nginx IP (mitigated in production because all sockets must authenticate, so rate limiting keys by `user:<id>` or `deviceKey:<id>`).
 
 ### Successful Startup Banner
 ```
@@ -597,7 +609,7 @@ Emitted when a rule is `created`, `updated`, `activated`, `deactivated`, or `del
 
 ## 12. Integration Testing Instructions
 
-The backend test suite runs 19 unit, integration, security, and process-restart E2E test scripts sequentially (requiring MongoDB on `MONGODB_URI`):
+The backend test suite runs 20 unit, integration, security, and process-restart E2E test scripts sequentially (requiring MongoDB on `MONGODB_URI`, and optionally `REDIS_TEST_URL` for live Redis integration tests):
 
 ### Run Command
 ```bash
@@ -605,9 +617,9 @@ The backend test suite runs 19 unit, integration, security, and process-restart 
 npm test
 ```
 
-Targeted scripts: `npm run test:p0`, `npm run test:sec-p1`, `npm run test:redis`, `npm run test:auth`, `npm run test:rules`, `npm run test:security`, `npm run test:e2e`, `npm run test:phase1`, `npm run test:phase2`, `npm run test:phase3`, `npm run test:rest`, `npm run test:hydration`, and `npm run benchmark`.
+Targeted scripts: `npm run test:p0`, `npm run test:sec-p1`, `npm run test:redis`, `npm run test:rule-sync`, `npm run test:auth`, `npm run test:rules`, `npm run test:security`, `npm run test:e2e`, `npm run test:phase1`, `npm run test:phase2`, `npm run test:phase3`, `npm run test:rest`, `npm run test:hydration`, and `npm run benchmark`.
 
-In GitHub Actions (`.github/workflows/ci.yml`), this suite runs automatically on pushes to `kajal-backend` and pull requests targeting `main` using Node.js 22, reproducible `npm ci` installation, npm caching, and a `mongo:7` service container (`MONGODB_URI=mongodb://127.0.0.1:27017/nexusflow`). In addition, the `docker-smoke-test` job runs `node scripts/smoke-test-docker.mjs` to verify live Docker Compose startup, MongoDB connectivity, Nginx API & Socket.IO proxying, container hardening, restarts, and `mongo_data` persistence with ephemeral synthetic credentials. No repository secrets are required.
+In GitHub Actions (`.github/workflows/ci.yml`), this suite runs automatically on pushes to `kajal-backend` and pull requests targeting `main` using Node.js 22, reproducible `npm ci` installation, npm caching, `mongo:7`, and `redis:7-alpine` service containers (`REDIS_TEST_URL=redis://127.0.0.1:6379`). Run `51397962087` (commit `9e46792`) passed all 20 backend suites (**1,174 assertions**, including live Redis tests), frontend tests (`11/11` files, `70/70` tests), production build, Docker image builds, Nginx `-t`, and the base `docker-smoke-test` (**9/9 stages**). The `docker-redis-smoke-test` job (`node scripts/smoke-test-docker-redis.mjs`) was added in Checkpoint 11 and awaits its first CI run. No repository secrets are required.
 
 ### Historical Socket.IO Suite Summary (`tests/socket.test.js`)
 1. **Test 1 — Client connection**: Confirms client connects and receives a valid socket ID.

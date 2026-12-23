@@ -4,6 +4,7 @@ import {
   assertNoPublishedPorts,
   getPublishedHostPorts
 } from './smoke-test-docker.mjs';
+import { assertRedisOverlayHealth } from './smoke-test-docker-redis.mjs';
 
 test('treats absent or null port bindings as not published', () => {
   assert.deepEqual(getPublishedHostPorts(undefined), []);
@@ -84,5 +85,102 @@ test('fails when NetworkSettings.Ports has an active host port binding', () => {
   assert.throws(
     () => assertNoPublishedPorts('backend', inspect),
     /Security violation: backend must NOT be published to host/
+  );
+});
+
+test('assertRedisOverlayHealth accepts healthy Redis overlay payload', () => {
+  assert.doesNotThrow(() =>
+    assertRedisOverlayHealth({
+      status: 'OK',
+      database: { status: 'connected' },
+      environment: 'production',
+      redis: {
+        enabled: true,
+        status: 'connected',
+        revocationChannelSubscribed: true,
+        ruleLifecycleChannelSubscribed: true,
+        revocationPublishFailures: 0,
+        ruleLifecyclePublishFailures: 0,
+        oomErrorCount: 0
+      }
+    })
+  );
+});
+
+test('assertRedisOverlayHealth rejects disconnected or unsubscribed Redis channels', () => {
+  assert.throws(
+    () =>
+      assertRedisOverlayHealth({
+        status: 'OK',
+        database: { status: 'connected' },
+        environment: 'production',
+        redis: {
+          enabled: true,
+          status: 'disconnected',
+          revocationChannelSubscribed: true,
+          ruleLifecycleChannelSubscribed: true,
+          revocationPublishFailures: 0,
+          ruleLifecyclePublishFailures: 0,
+          oomErrorCount: 0
+        }
+      }),
+    /redis\.status === "connected"/
+  );
+
+  assert.throws(
+    () =>
+      assertRedisOverlayHealth({
+        status: 'OK',
+        database: { status: 'connected' },
+        environment: 'production',
+        redis: {
+          enabled: true,
+          status: 'connected',
+          revocationChannelSubscribed: false,
+          ruleLifecycleChannelSubscribed: true,
+          revocationPublishFailures: 0,
+          ruleLifecyclePublishFailures: 0,
+          oomErrorCount: 0
+        }
+      }),
+    /revocationChannelSubscribed === true/
+  );
+
+  assert.throws(
+    () =>
+      assertRedisOverlayHealth({
+        status: 'OK',
+        database: { status: 'connected' },
+        environment: 'production',
+        redis: {
+          enabled: true,
+          status: 'connected',
+          revocationChannelSubscribed: true,
+          ruleLifecycleChannelSubscribed: false,
+          revocationPublishFailures: 0,
+          ruleLifecyclePublishFailures: 0,
+          oomErrorCount: 0
+        }
+      }),
+    /ruleLifecycleChannelSubscribed === true/
+  );
+
+  assert.throws(
+    () =>
+      assertRedisOverlayHealth({
+        status: 'OK',
+        database: { status: 'connected' },
+        environment: 'production',
+        redis: {
+          enabled: true,
+          status: 'connected',
+          revocationChannelSubscribed: true,
+          ruleLifecycleChannelSubscribed: true,
+          revocationPublishFailures: 0,
+          ruleLifecyclePublishFailures: 1,
+          oomErrorCount: 0
+        }
+      }),
+    /0 rule lifecycle publish failures/
   );
 });

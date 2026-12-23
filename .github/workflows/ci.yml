@@ -238,3 +238,41 @@ jobs:
           if [ -n "${NETWORKS}" ]; then
             docker network rm ${NETWORKS} >/dev/null 2>&1 || true
           fi
+
+  docker-redis-smoke-test:
+    name: Docker Compose Redis Overlay Runtime Smoke Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [docker-compose]
+
+    env:
+      COMPOSE_PROJECT_NAME: nexusflow-redis-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+      SMOKE_APP_PORT: '18081'
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run Redis overlay Docker Compose runtime smoke test
+        run: node scripts/smoke-test-docker-redis.mjs
+
+      - name: Ensure Redis overlay Compose stack cleanup (fallback)
+        if: always()
+        run: |
+          CONTAINERS="$(docker ps -aq --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}")"
+          if [ -n "${CONTAINERS}" ]; then
+            docker rm -f ${CONTAINERS} >/dev/null 2>&1 || true
+          fi
+          VOLUMES="$(docker volume ls -q --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}")"
+          if [ -n "${VOLUMES}" ]; then
+            docker volume rm -f ${VOLUMES} >/dev/null 2>&1 || true
+          fi
+          NETWORKS="$(docker network ls -q --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}")"
+          if [ -n "${NETWORKS}" ]; then
+            docker network rm ${NETWORKS} >/dev/null 2>&1 || true
+          fi
