@@ -61,12 +61,20 @@ const getAlerts = async (req, res, next) => {
     const errors = [];
     const filter = {};
 
-    if (req.query.graphId !== undefined && String(req.query.graphId).trim() !== '') {
-      filter.graphId = String(req.query.graphId).trim();
+    if (req.query.graphId !== undefined && req.query.graphId !== '') {
+      if (typeof req.query.graphId !== 'string') {
+        errors.push('graphId must be a string.');
+      } else if (req.query.graphId.trim() !== '') {
+        filter.graphId = req.query.graphId.trim();
+      }
     }
 
-    if (req.query.deviceId !== undefined && String(req.query.deviceId).trim() !== '') {
-      filter.deviceId = String(req.query.deviceId).trim();
+    if (req.query.deviceId !== undefined && req.query.deviceId !== '') {
+      if (typeof req.query.deviceId !== 'string') {
+        errors.push('deviceId must be a string.');
+      } else if (req.query.deviceId.trim() !== '') {
+        filter.deviceId = req.query.deviceId.trim();
+      }
     }
 
     if (req.query.severity !== undefined && String(req.query.severity).trim() !== '') {

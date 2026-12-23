@@ -1,8 +1,9 @@
 /**
- * @module server
- * @description Small executable entry point for starting the backend. When imported by
- * tests, it exports the app without opening a network port; when run directly, it starts
- * MongoDB-backed Express and WebSocket services.
+ * NexusFlow - Backend Server Entry Point
+ *
+ * This file initializes the Express application, sets up middleware,
+ * mounts API routes, attaches the Socket.IO real-time server,
+ * and starts the HTTP server.
  */
 
 const express = require('express');
@@ -10,29 +11,41 @@ const cors = require('cors');
 const http = require('http');
 const mongoose = require('mongoose');
 const config = require('./src/config/env');
-const { connectDB } = require('./src/config/db');
+const connectDB = require('./src/config/db');
 const initDb = require('./src/config/initDb');
 const healthRoutes = require('./src/routes/health.routes');
+const authRoutes = require('./src/routes/auth.routes');
+const userRoutes = require('./src/routes/user.routes');
+const deviceKeyRoutes = require('./src/routes/deviceKey.routes');
 const telemetryRoutes = require('./src/routes/telemetry.routes');
 const ruleRoutes = require('./src/routes/rule.routes');
 const alertRoutes = require('./src/routes/alert.routes');
 const { notFoundHandler, errorHandler } = require('./src/middleware/errorHandler');
+const { securityHeaders, createRateLimiter, authenticateRequest } = require('./src/middleware/security');
+const { bootstrapAdminUser } = require('./src/services/auth.service');
+const { initRedis, closeRedis } = require('./src/services/redis.service');
 const { initializeSocket } = require('./src/services/socketManager');
 const { hydrateRules } = require('./src/services/ruleHydration.service');
+const { initRuleSync, stopRuleSync, reconcileActiveRules } = require('./src/services/ruleSync.service');
 const liveRuleRegistry = require('./src/services/liveRuleRegistry.service');
 const { telemetryBatcher } = require('./src/services/telemetryBatcher.service');
 const { flushPendingAlerts } = require('./src/services/alert.service');
 
 // Initialize Express application
 const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', config.trustProxy);
 
 // ==========================================
 // Middleware Configuration
 // ==========================================
 
+// Security headers for API responses
+app.use(securityHeaders);
+
 // Enable Cross-Origin Resource Sharing (CORS)
 app.use(cors({
-  origin: config.clientUrl,
+  origin: config.corsOrigin,
   credentials: true
 }));
 
@@ -41,6 +54,27 @@ app.use(express.json({ limit: config.jsonBodyLimit }));
 
 // Parse incoming URL-encoded bodies
 app.use(express.urlencoded({ extended: true, limit: config.jsonBodyLimit }));
+
+// Rate limiting (higher ceiling for high-throughput telemetry ingestion)
+const telemetryRateLimiter = createRateLimiter({
+  windowMs: config.rateLimitWindowMs,
+  maxRequests: config.rateLimitTelemetryMax,
+  keyPrefix: 'http:telemetry:',
+  skip: () => !config.rateLimitEnabled
+});
+
+const apiRateLimiter = createRateLimiter({
+  windowMs: config.rateLimitWindowMs,
+  maxRequests: config.rateLimitMaxRequests,
+  keyPrefix: 'http:api:',
+  skip: (req) => !config.rateLimitEnabled || req.path.startsWith('/telemetry')
+});
+
+const authenticateApi = authenticateRequest();
+
+app.use('/api/auth', authRoutes);
+app.use('/api/telemetry', telemetryRateLimiter);
+app.use('/api', apiRateLimiter, authenticateApi);
 
 // ==========================================
 // Routes Configuration
@@ -68,6 +102,10 @@ app.use('/api/rules', ruleRoutes);
 // Alert History and Lifecycle API endpoint (/api/alerts)
 app.use('/api/alerts', alertRoutes);
 
+// Admin User & Device Key Management APIs
+app.use('/api/users', userRoutes);
+app.use('/api/device-keys', deviceKeyRoutes);
+
 // ==========================================
 // Error Handling Middleware
 // ==========================================
@@ -88,14 +126,42 @@ let isShuttingDown = false;
 
 const startServer = async () => {
   try {
+    // Enforce mandatory production security configuration before any I/O or DB connections
+    config.validateProductionEnv();
+
+    // Monitor runtime MongoDB connection state transitions
+    mongoose.connection.on('disconnected', () => {
+      if (!isShuttingDown) {
+        console.warn('[MongoDB] Connection lost. Waiting for automatic reconnection...');
+      }
+    });
+    mongoose.connection.on('reconnected', () => {
+      console.log('[MongoDB] Connection re-established.');
+    });
+    mongoose.connection.on('error', (err) => {
+      console.error(`[MongoDB] Connection error: ${err.message}`);
+    });
+
     // Connect to MongoDB before starting the HTTP server
     await connectDB();
 
     // Ensure required Time-Series collections and indexes exist
     await initDb();
 
+    // Bootstrap initial admin user from environment if configured
+    await bootstrapAdminUser();
+
     // Hydrate persisted active rules into memory before accepting incoming traffic
     await hydrateRules();
+
+    // Initialize optional Redis distributed backing service before binding HTTP/Socket.IO.
+    // Throws on failure (after cleaning up partial clients) so startServer controls teardown.
+    if (config.redisEnabled) {
+      await initRedis();
+      initRuleSync();
+      // Close any startup window between hydrateRules() and Redis Pub/Sub subscription
+      await reconcileActiveRules();
+    }
 
     // Create an explicit HTTP server so both Express and Socket.IO
     // can share the same port and server instance.
@@ -115,6 +181,27 @@ const startServer = async () => {
     });
   } catch (error) {
     console.error(`Failed to start server: ${error.message}`);
+    // Controlled startup cleanup before exiting (services never call process.exit directly)
+    try {
+      if (io) await io.close();
+      else if (server && server.listening) await new Promise((resolve) => server.close(resolve));
+    } catch (_) {}
+    try { stopRuleSync(); } catch (_) {}
+    try { liveRuleRegistry.clearRegistry(); } catch (_) {}
+    try { await telemetryBatcher.shutdown(); } catch (_) {}
+    try { telemetryRateLimiter.stop(); } catch (_) {}
+    try { apiRateLimiter.stop(); } catch (_) {}
+    try {
+      if (typeof authRoutes.stopRateLimiter === 'function') {
+        authRoutes.stopRateLimiter();
+      }
+    } catch (_) {}
+    try { await closeRedis(); } catch (_) {}
+    try {
+      if (mongoose.connection && mongoose.connection.readyState !== 0) {
+        await mongoose.connection.close();
+      }
+    } catch (_) {}
     process.exit(1);
   }
 };
@@ -167,6 +254,14 @@ const gracefulShutdown = async (signal) => {
       console.error(`Error shutting down telemetry batcher: ${batchErr.message}`);
     }
 
+    // Step 2b: Stop multi-instance rule sync before tearing down registry/Redis
+    try {
+      stopRuleSync();
+      console.log('Rule lifecycle sync stopped.');
+    } catch (syncErr) {
+      console.error(`Error stopping rule sync during shutdown: ${syncErr.message}`);
+    }
+
     // Step 3: Clean up live rule registry subscriptions synchronously
     try {
       liveRuleRegistry.clearRegistry();
@@ -180,6 +275,20 @@ const gracefulShutdown = async (signal) => {
       await flushPendingAlerts();
     } catch (alertErr) {
       console.error(`Error flushing pending alerts during shutdown: ${alertErr.message}`);
+    }
+
+    telemetryRateLimiter.stop();
+    apiRateLimiter.stop();
+    if (typeof authRoutes.stopRateLimiter === 'function') {
+      authRoutes.stopRateLimiter();
+    }
+
+    // Step 3c: Close Redis clients after stopping Socket.IO & rate limiters
+    try {
+      await closeRedis();
+      console.log('Redis connections closed.');
+    } catch (redisErr) {
+      console.error(`Error closing Redis connections during shutdown: ${redisErr.message}`);
     }
 
     // Step 4: Close MongoDB connection gracefully

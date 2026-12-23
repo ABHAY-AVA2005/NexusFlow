@@ -2,6 +2,8 @@ const mongoose = require('mongoose');
 const Rule = require('../models/rule.model');
 const Alert = require('../models/alert.model');
 const NotificationLog = require('../models/notificationLog.model');
+const User = require('../models/user.model');
+const DeviceKey = require('../models/deviceKey.model');
 
 const TELEMETRY_COLLECTION = 'telemetry';
 
@@ -55,6 +57,10 @@ const initDb = async (connection = mongoose.connection) => {
   await Rule.init();
   await Alert.init();
   await NotificationLog.init();
+  if (connection.readyState === 1) {
+    await User.init();
+    await DeviceKey.init();
+  }
 
   console.log('[InitDB] Database collections and indexes verified.');
   return {

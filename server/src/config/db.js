@@ -1,18 +1,21 @@
-/**
- * @module server/config/db
- * @description Opens the MongoDB connection and provides the reusable database settings
- * needed by the rest of the server. The server waits for this connection before starting.
- */
 const mongoose = require('mongoose');
 const config = require('./env');
-const options = { serverSelectionTimeoutMS: 5000 };
 
+/**
+ * Establishes connection to MongoDB using Mongoose.
+ *
+ * Logs connection status and database name on success,
+ * or logs error and terminates process on failure.
+ */
 const connectDB = async () => {
-  return mongoose.connect(config.mongodbUri, options);
+  try {
+    const conn = await mongoose.connect(config.mongoUri);
+    console.log('MongoDB connected successfully');
+    console.log(`Database Name: ${conn.connection.name}`);
+  } catch (error) {
+    console.error(`MongoDB connection error: ${error.message}`);
+    process.exit(1);
+  }
 };
 
-module.exports = {
-  uri: config.mongodbUri,
-  options,
-  connectDB,
-};
+module.exports = connectDB;

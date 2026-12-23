@@ -1,4 +1,6 @@
 const mongoose = require('mongoose');
+const config = require('../config/env');
+const { getRedisHealth, isRedisEnabled } = require('../services/redis.service');
 
 const READY_STATE_LABELS = {
   0: 'disconnected',
@@ -10,26 +12,40 @@ const READY_STATE_LABELS = {
 /**
  * Health Controller
  *
- * Handles health check requests to verify that the server and MongoDB
- * connection are operational. Returns HTTP 200 when connected, or
- * HTTP 503 when MongoDB is not connected.
+ * Handles health check requests to verify that the server, MongoDB connection,
+ * and (when enabled) Redis distributed backing service are operational.
+ * Returns HTTP 200 when healthy, or HTTP 503 when degraded.
  */
 const getHealthStatus = (req, res) => {
   const readyState = mongoose.connection ? mongoose.connection.readyState : 0;
   const dbStatus = READY_STATE_LABELS[readyState] || 'unknown';
-  const isConnected = readyState === 1;
+  const dbConnected = readyState === 1;
 
-  return res.status(isConnected ? 200 : 503).json({
-    status: isConnected ? 'OK' : 'ERROR',
-    message: isConnected
-      ? 'NexusFlow backend server is running smoothly'
-      : 'NexusFlow backend server is degraded: database is not connected',
+  const redisEnabled = isRedisEnabled();
+  const redisHealth = redisEnabled ? getRedisHealth() : null;
+  const redisRequiredHealthy =
+    redisEnabled &&
+    (config.nodeEnv === 'production' || config.redisRateLimitFailureMode === 'fail-closed');
+  const redisOk = !redisRequiredHealthy || redisHealth.status === 'connected';
+  const isHealthy = dbConnected && redisOk;
+
+  let message = 'NexusFlow backend server is running smoothly';
+  if (!dbConnected) {
+    message = 'NexusFlow backend server is degraded: database is not connected';
+  } else if (!redisOk) {
+    message = 'NexusFlow backend server is degraded: Redis is not connected';
+  }
+
+  return res.status(isHealthy ? 200 : 503).json({
+    status: isHealthy ? 'OK' : 'ERROR',
+    message,
     database: {
       status: dbStatus,
       readyState
     },
+    ...(redisEnabled && { redis: redisHealth }),
     timestamp: new Date().toISOString(),
-    uptime: process.uptime(),
+    uptime: `${process.uptime().toFixed(2)} seconds`,
     environment: process.env.NODE_ENV || 'development'
   });
 };

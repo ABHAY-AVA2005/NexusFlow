@@ -111,12 +111,45 @@ const createBulkTelemetry = async (req, res, next) => {
       });
     }
 
+    const rawSkipStream = req.query.skipStream;
+    const skipStream = Array.isArray(rawSkipStream)
+      ? rawSkipStream.some((val) => String(val).trim().toLowerCase() === 'true')
+      : String(rawSkipStream ?? '').trim().toLowerCase() === 'true';
+
+    if (
+      skipStream &&
+      req.auth &&
+      (req.auth.type === 'deviceKey' || req.auth.role === 'device')
+    ) {
+      return res.status(403).json({
+        status: 'error',
+        message: 'Forbidden: device principals are not permitted to use skipStream=true.'
+      });
+    }
+
     const useBuffered =
       req.query.buffered === 'true' ||
       Boolean(req.body && typeof req.body === 'object' && !Array.isArray(req.body) && req.body.buffered === true);
 
     if (useBuffered) {
-      telemetryBatcher.enqueueMany(records);
+      try {
+        telemetryBatcher.enqueueMany(records);
+      } catch (enqueueErr) {
+        if (enqueueErr && enqueueErr.code === 'BATCHER_OVERLOADED') {
+          res.setHeader('Retry-After', String(enqueueErr.retryAfterSeconds || 1));
+          return res.status(503).json({
+            status: 'error',
+            code: 'BATCHER_OVERLOADED',
+            message: 'Telemetry buffer is temporarily full. Please retry shortly.',
+            data: {
+              requestedCount: enqueueErr.requestedCount,
+              availableCapacity: enqueueErr.availableCapacity,
+              maxPending: enqueueErr.maxPending
+            }
+          });
+        }
+        throw enqueueErr;
+      }
       return res.status(202).json({
         status: 'accepted',
         message: 'Bulk telemetry queued into RxJS batch processor.',
@@ -134,7 +167,6 @@ const createBulkTelemetry = async (req, res, next) => {
     const chunkSize = config.telemetryBatchSize;
     let insertedCount = 0;
     let batchCount = 0;
-    const skipStream = req.query.skipStream === 'true';
 
     for (let i = 0; i < records.length; i += chunkSize) {
       const chunk = records.slice(i, i + chunkSize);
@@ -194,16 +226,28 @@ const getTelemetryHistory = async (req, res, next) => {
     const errors = [];
     const filter = {};
 
-    if (req.query.deviceId !== undefined && String(req.query.deviceId).trim() !== '') {
-      filter['metadata.deviceId'] = String(req.query.deviceId).trim();
+    if (req.query.deviceId !== undefined && req.query.deviceId !== '') {
+      if (typeof req.query.deviceId !== 'string') {
+        errors.push('deviceId must be a string.');
+      } else if (req.query.deviceId.trim() !== '') {
+        filter['metadata.deviceId'] = req.query.deviceId.trim();
+      }
     }
 
-    if (req.query.deviceType !== undefined && String(req.query.deviceType).trim() !== '') {
-      filter['metadata.deviceType'] = String(req.query.deviceType).trim();
+    if (req.query.deviceType !== undefined && req.query.deviceType !== '') {
+      if (typeof req.query.deviceType !== 'string') {
+        errors.push('deviceType must be a string.');
+      } else if (req.query.deviceType.trim() !== '') {
+        filter['metadata.deviceType'] = req.query.deviceType.trim();
+      }
     }
 
-    if (req.query.location !== undefined && String(req.query.location).trim() !== '') {
-      filter['metadata.location'] = String(req.query.location).trim();
+    if (req.query.location !== undefined && req.query.location !== '') {
+      if (typeof req.query.location !== 'string') {
+        errors.push('location must be a string.');
+      } else if (req.query.location.trim() !== '') {
+        filter['metadata.location'] = req.query.location.trim();
+      }
     }
 
     // Time range filters (support from/to and startTime/endTime aliases)

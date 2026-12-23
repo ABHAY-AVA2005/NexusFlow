@@ -10,9 +10,117 @@
  * @module services/liveRuleRegistry.service
  */
 
-const { filter } = require('rxjs/operators');
+const crypto = require('crypto');
+const { filter, tap, share } = require('rxjs/operators');
 const { getTelemetryStream } = require('./telemetryStream.service');
 const { validateGraph, topologicalSort, compileGraphToStream } = require('../compiler/graphCompiler');
+
+/**
+ * Recursively converts values into a key-sorted canonical structure for deterministic hashing.
+ */
+const canonicalizeValue = (value) => {
+  if (value === null || value === undefined) return value;
+  if (value instanceof Date) return value.toISOString();
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeValue(item));
+  }
+  if (typeof value === 'object') {
+    const plain = typeof value.toObject === 'function' ? value.toObject() : value;
+    const sorted = {};
+    const keys = Object.keys(plain).sort();
+    for (const key of keys) {
+      const entry = plain[key];
+      if (entry !== undefined) {
+        sorted[key] = canonicalizeValue(entry);
+      }
+    }
+    return sorted;
+  }
+  return value;
+};
+
+/**
+ * Computes a deterministic SHA-256 fingerprint of a rule's runtime definition
+ * so multi-instance reconciliation detects edits even within the same millisecond
+ * while avoiding spurious restarts from object-key or array ordering differences.
+ */
+const computeRuleFingerprint = (rule) => {
+  if (!rule || typeof rule !== 'object') return null;
+  const raw = typeof rule.toObject === 'function' ? rule.toObject() : rule;
+  const rawScope = raw.scope && typeof raw.scope.toObject === 'function'
+    ? raw.scope.toObject()
+    : (raw.scope || {});
+  const normalizedScope = {
+    deviceId: typeof rawScope.deviceId === 'string' && rawScope.deviceId.trim() ? rawScope.deviceId.trim() : 'all',
+    deviceType: typeof rawScope.deviceType === 'string' && rawScope.deviceType.trim() ? rawScope.deviceType.trim() : 'all',
+    location: typeof rawScope.location === 'string' && rawScope.location.trim() ? rawScope.location.trim() : 'all'
+  };
+  const nodes = Array.isArray(raw.nodes)
+    ? raw.nodes
+        .map((node) => {
+          const obj = node && typeof node.toObject === 'function' ? node.toObject() : (node || {});
+          const cfg = obj.config && typeof obj.config === 'object' && !Array.isArray(obj.config) ? obj.config : {};
+          return {
+            id: obj.id,
+            type: obj.type,
+            config: canonicalizeValue(cfg)
+          };
+        })
+        .sort((a, b) => {
+          const idCmp = String(a.id ?? '').localeCompare(String(b.id ?? ''));
+          if (idCmp !== 0) return idCmp;
+          const typeCmp = String(a.type ?? '').localeCompare(String(b.type ?? ''));
+          if (typeCmp !== 0) return typeCmp;
+          return JSON.stringify(a.config).localeCompare(JSON.stringify(b.config));
+        })
+    : [];
+  const edges = Array.isArray(raw.edges)
+    ? raw.edges
+        .map((edge) => {
+          const obj = edge && typeof edge.toObject === 'function' ? edge.toObject() : (edge || {});
+          return canonicalizeValue({
+            id: obj.id,
+            source: obj.source,
+            target: obj.target,
+            sourceHandle: obj.sourceHandle,
+            targetHandle: obj.targetHandle
+          });
+        })
+        .sort((a, b) => {
+          const srcCmp = String(a.source ?? '').localeCompare(String(b.source ?? ''));
+          if (srcCmp !== 0) return srcCmp;
+          const tgtCmp = String(a.target ?? '').localeCompare(String(b.target ?? ''));
+          if (tgtCmp !== 0) return tgtCmp;
+          const shCmp = String(a.sourceHandle ?? '').localeCompare(String(b.sourceHandle ?? ''));
+          if (shCmp !== 0) return shCmp;
+          const thCmp = String(a.targetHandle ?? '').localeCompare(String(b.targetHandle ?? ''));
+          if (thCmp !== 0) return thCmp;
+          return String(a.id ?? '').localeCompare(String(b.id ?? ''));
+        })
+    : [];
+  const canonical = JSON.stringify({
+    name: (raw.name || 'Untitled Rule').toString().trim(),
+    scope: normalizedScope,
+    cooldownMs: raw.cooldownMs ?? null,
+    nodes,
+    edges
+  });
+  return crypto.createHash('sha256').update(canonical).digest('hex');
+};
+
+const MAX_TRACKED_EVAL_KEYS = 2000;
+
+const trackBoundedKey = (set, key) => {
+  if (set.has(key)) {
+    return false;
+  }
+  set.add(key);
+  if (set.size > MAX_TRACKED_EVAL_KEYS) {
+    const oldest = set.values().next().value;
+    set.delete(oldest);
+  }
+  return true;
+};
 
 /**
  * In-memory registry of active rule subscriptions, keyed by graphId.
@@ -140,13 +248,31 @@ const activateRule = (rule, options = {}) => {
   // Base telemetry source: defaults to singleton central telemetry stream
   const baseTelemetry$ = options.telemetry$ || getTelemetryStream();
 
-  // Apply scope filtering before graph execution
+  // Apply scope filtering and evaluation sequencing before graph execution
+  // share() guarantees a multi-branch/fan-out rule shares a single upstream subscription cleanly
+  let currentEvalSeq = 0;
   const scopedTelemetry$ = baseTelemetry$.pipe(
-    filter((record) => matchesScope(normalizedScope, record))
+    filter((record) => matchesScope(normalizedScope, record)),
+    tap(() => {
+      currentEvalSeq += 1;
+    }),
+    share()
   );
 
   // Compile visual rule graph to reactive RxJS stream pipeline
   const ruleStream$ = compileGraphToStream(graphPayload, scopedTelemetry$);
+
+  const seenExecKeys = new Set();
+  const seenAlertKeys = new Set();
+
+  const sourceUpdatedAt = rawRule.updatedAt ? new Date(rawRule.updatedAt).getTime() : null;
+  const sourceFingerprint = computeRuleFingerprint({
+    name: rawRule.name,
+    scope: normalizedScope,
+    cooldownMs: rawRule.cooldownMs,
+    nodes: plainNodes,
+    edges: plainEdges
+  });
 
   const registryEntry = {
     graphId,
@@ -154,6 +280,8 @@ const activateRule = (rule, options = {}) => {
     scope: normalizedScope,
     subscription: null,
     rule: rawRule,
+    sourceUpdatedAt: Number.isFinite(sourceUpdatedAt) ? sourceUpdatedAt : null,
+    sourceFingerprint,
     lastResult: null,
     executionCount: 0,
     alertCount: 0,
@@ -166,23 +294,41 @@ const activateRule = (rule, options = {}) => {
   // if an unhandled error is dispatched synchronously during subscription construction.
   let subscription = null;
 
-  // Subscribe to rule output with strict error isolation
+  // Subscribe to rule output with strict error isolation & multi-action fan-out deduplication
   subscription = ruleStream$.subscribe({
     next: (result) => {
       try {
-        registryEntry.executionCount += 1;
+        const evalKey = result && (result._id !== undefined || result.id !== undefined)
+          ? String(result._id ?? result.id)
+          : `seq:${currentEvalSeq}`;
+
+        const isNewExecution = trackBoundedKey(seenExecKeys, evalKey);
+        const isAlertBranch = Boolean(result && result.alert);
+        const isNewAlert = isAlertBranch && trackBoundedKey(seenAlertKeys, evalKey);
+
+        if (isNewExecution) {
+          registryEntry.executionCount += 1;
+        }
         registryEntry.lastResult = result;
 
-        if (result && result.alert) {
+        if (isNewAlert) {
           registryEntry.alertCount += 1;
           registryEntry.lastAlertAt = new Date();
         }
 
-        if (typeof options.onResult === 'function') {
-          options.onResult(result);
+        if ((isNewExecution || isNewAlert) && typeof options.onResult === 'function') {
+          options.onResult(result, {
+            graphId: registryEntry.graphId,
+            name: registryEntry.name,
+            executionCount: registryEntry.executionCount,
+            alertCount: registryEntry.alertCount,
+            lastAlertAt: registryEntry.lastAlertAt,
+            activatedAt: registryEntry.activatedAt,
+            alertTriggered: isNewAlert
+          });
         }
 
-        if (result && result.alert && typeof options.onAlert === 'function') {
+        if (isNewAlert && typeof options.onAlert === 'function') {
           options.onAlert(result);
         }
       } catch (handlerErr) {
@@ -362,6 +508,51 @@ const getActiveRuleCount = () => {
 };
 
 /**
+ * Returns version snapshot metadata for a specific active rule (for multi-instance reconciliation).
+ *
+ * @param {string} graphId
+ * @returns {{ graphId: string, sourceUpdatedAt: number|null, sourceFingerprint: string|null, activatedAt: Date }|null}
+ */
+const getActiveRuleSnapshot = (graphId) => {
+  if (!graphId || typeof graphId !== 'string') return null;
+  const cleanId = graphId.trim();
+  const entry = _activeRules.get(cleanId);
+  if (!entry) return null;
+  if (entry.status === 'error' || !entry.subscription || entry.subscription.closed) {
+    _activeRules.delete(cleanId);
+    return null;
+  }
+  return {
+    graphId: entry.graphId,
+    sourceUpdatedAt: entry.sourceUpdatedAt ?? null,
+    sourceFingerprint: entry.sourceFingerprint ?? null,
+    activatedAt: entry.activatedAt
+  };
+};
+
+/**
+ * Returns version snapshot metadata for all currently active rules.
+ *
+ * @returns {Array<{ graphId: string, sourceUpdatedAt: number|null, sourceFingerprint: string|null, activatedAt: Date }>}
+ */
+const getActiveRuleSnapshots = () => {
+  const snapshots = [];
+  for (const [id, entry] of _activeRules.entries()) {
+    if (entry && entry.status !== 'error' && entry.subscription && !entry.subscription.closed) {
+      snapshots.push({
+        graphId: entry.graphId,
+        sourceUpdatedAt: entry.sourceUpdatedAt ?? null,
+        sourceFingerprint: entry.sourceFingerprint ?? null,
+        activatedAt: entry.activatedAt
+      });
+    } else {
+      _activeRules.delete(id);
+    }
+  }
+  return snapshots;
+};
+
+/**
  * Clears all active rules, cleanly unsubscribing each from the telemetry stream.
  */
 const clearRegistry = () => {
@@ -381,6 +572,9 @@ module.exports = {
   getActiveRule,
   getActiveRules,
   getActiveRuleCount,
+  getActiveRuleSnapshot,
+  getActiveRuleSnapshots,
+  computeRuleFingerprint,
   clearRegistry,
   matchesScope
 };

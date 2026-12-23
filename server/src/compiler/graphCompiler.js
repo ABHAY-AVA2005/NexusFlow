@@ -5,9 +5,26 @@
  * silently produce incorrect alert behavior.
  */
 const { merge, from } = require('rxjs');
+const { share } = require('rxjs/operators');
 const { getNodeOperator } = require('./nodeOperators');
 
 const NODE_TYPES = new Set(['source', 'math', 'filter', 'action']);
+const ALLOWED_SEVERITIES = new Set(['info', 'warning', 'critical']);
+
+function isFiniteConfigNum(rawValue) {
+  if (
+    rawValue === null ||
+    rawValue === undefined ||
+    rawValue === '' ||
+    typeof rawValue === 'boolean' ||
+    Array.isArray(rawValue) ||
+    typeof rawValue === 'object'
+  ) {
+    return false;
+  }
+  const num = Number(rawValue);
+  return Number.isFinite(num);
+}
 
 function validateGraph(graph) {
   if (!graph || typeof graph !== 'object' || Array.isArray(graph)) {
@@ -48,6 +65,8 @@ function validateGraph(graph) {
     nodeIds.add(node.id);
   }
 
+  const seenEdges = new Set();
+
   for (const edge of graph.edges) {
     if (!edge || typeof edge !== 'object' || Array.isArray(edge)) {
       throw new Error('Every edge must be an object.');
@@ -68,6 +87,122 @@ function validateGraph(graph) {
     if (!nodeIds.has(edge.target)) {
       throw new Error(`Edge target not found: ${edge.target}`);
     }
+
+    if (edge.source === edge.target) {
+      throw new Error(`Node "${edge.source}" cannot connect to itself.`);
+    }
+
+    const edgeKey = `${edge.source}->${edge.target}`;
+    if (seenEdges.has(edgeKey)) {
+      throw new Error(`Duplicate edge detected between "${edge.source}" and "${edge.target}".`);
+    }
+    seenEdges.add(edgeKey);
+  }
+
+  return true;
+}
+
+/**
+ * Validates individual node config parameters against nodeOperators runtime expectations.
+ */
+function validateNodeConfig(node) {
+  const cfg = node.config || {};
+
+  if (node.type === 'source') {
+    if (cfg.field !== undefined && cfg.field !== null && typeof cfg.field !== 'string') {
+      throw new Error(`Source node "${node.id}" config.field must be a string.`);
+    }
+    return true;
+  }
+
+  if (typeof cfg.field !== 'string' || !cfg.field.trim()) {
+    throw new Error(`Node "${node.id}" (${node.type}) requires a non-empty string config.field.`);
+  }
+
+  if (node.type === 'math') {
+    if (cfg.factor !== undefined && !isFiniteConfigNum(cfg.factor)) {
+      throw new Error(`Node "${node.id}" requires a finite math factor.`);
+    }
+  }
+
+  if (node.type === 'filter') {
+    const hasMin = cfg.minimum !== undefined;
+    const hasMax = cfg.maximum !== undefined;
+    if (hasMin && !isFiniteConfigNum(cfg.minimum)) {
+      throw new Error(`Node "${node.id}" requires a valid numeric filter minimum.`);
+    }
+    if (hasMax && !isFiniteConfigNum(cfg.maximum)) {
+      throw new Error(`Node "${node.id}" requires a valid numeric filter maximum.`);
+    }
+    if (hasMin && hasMax && Number(cfg.minimum) > Number(cfg.maximum)) {
+      throw new Error(`Node "${node.id}" filter minimum cannot exceed maximum.`);
+    }
+  }
+
+  if (node.type === 'action') {
+    if (cfg.threshold !== undefined && !isFiniteConfigNum(cfg.threshold)) {
+      throw new Error(`Node "${node.id}" requires a finite action threshold.`);
+    }
+    if (cfg.severity !== undefined && cfg.severity !== '') {
+      if (typeof cfg.severity !== 'string' || !ALLOWED_SEVERITIES.has(cfg.severity.trim())) {
+        throw new Error(`Node "${node.id}" action severity must be info, warning, or critical.`);
+      }
+    }
+    if (cfg.cooldownMs !== undefined) {
+      if (!isFiniteConfigNum(cfg.cooldownMs) || Number(cfg.cooldownMs) < 0) {
+        throw new Error(`Node "${node.id}" action cooldownMs must be a non-negative finite number.`);
+      }
+    }
+  }
+
+  return true;
+}
+
+/**
+ * Authoritative rule-level validation matching frontend visual rule constraints plus runtime compiler checks.
+ * Enforces structural validity and DAG acyclicity first, then full rule topology & node configs.
+ */
+function validateRuleDefinition(graph) {
+  validateGraph(graph);
+  topologicalSort(graph);
+
+  if (graph.nodes.length === 0) {
+    throw new Error('Rule must contain at least one node.');
+  }
+
+  const incoming = new Map(graph.nodes.map((node) => [node.id, 0]));
+  for (const edge of graph.edges) {
+    incoming.set(edge.target, (incoming.get(edge.target) || 0) + 1);
+  }
+
+  let sourceCount = 0;
+  let actionCount = 0;
+
+  for (const node of graph.nodes) {
+    if (node.type === 'source') {
+      sourceCount += 1;
+      if ((incoming.get(node.id) || 0) > 0) {
+        throw new Error(`Source node "${node.id}" cannot have incoming edges.`);
+      }
+    } else {
+      if (node.type === 'action') {
+        actionCount += 1;
+      }
+      if ((incoming.get(node.id) || 0) === 0) {
+        throw new Error(
+          `The ${node.type} node "${node.id}" has no connection. Connect it from an upstream node.`
+        );
+      }
+    }
+
+    validateNodeConfig(node);
+  }
+
+  if (sourceCount === 0) {
+    throw new Error('Rule must include at least one source node.');
+  }
+  if (actionCount === 0) {
+    throw new Error('Rule must include at least one action node.');
   }
 
   return true;
@@ -169,12 +304,14 @@ function compileGraphToStream(graph, telemetry$) {
 
   for (const node of compiled.nodes) {
     const sources = incoming.get(node.id);
+    const hasFanOut = outgoing.get(node.id).length > 1;
 
     if (node.type === 'source') {
       if (sources.length > 0) {
         throw new Error(`Source node ${node.id} cannot have incoming edges.`);
       }
-      streams.set(node.id, telemetryStream.pipe(getNodeOperator(node)));
+      const node$ = telemetryStream.pipe(getNodeOperator(node));
+      streams.set(node.id, hasFanOut ? node$.pipe(share()) : node$);
       continue;
     }
 
@@ -187,7 +324,8 @@ function compileGraphToStream(graph, telemetry$) {
 
     const parents = sources.map((sourceId) => streams.get(sourceId));
     const input$ = parents.length === 1 ? parents[0] : merge(...parents);
-    streams.set(node.id, input$.pipe(getNodeOperator(node)));
+    const node$ = input$.pipe(getNodeOperator(node));
+    streams.set(node.id, hasFanOut ? node$.pipe(share()) : node$);
   }
 
   const outputStreams = compiled.nodes
@@ -199,6 +337,8 @@ function compileGraphToStream(graph, telemetry$) {
 
 module.exports = {
   validateGraph,
+  validateNodeConfig,
+  validateRuleDefinition,
   topologicalSort,
   compileGraph,
   compileGraphToStream,

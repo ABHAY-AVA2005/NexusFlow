@@ -17,10 +17,11 @@ const {
   acknowledgeAlert,
   resolveAlert
 } = require('../controllers/alert.controller');
+const { requireRoles } = require('../middleware/security');
 
-router.get('/', getAlerts);
-router.get('/:id', getAlertById);
-router.patch('/:id/acknowledge', acknowledgeAlert);
-router.patch('/:id/resolve', resolveAlert);
+router.get('/', requireRoles('admin', 'operator', 'viewer'), getAlerts);
+router.get('/:id', requireRoles('admin', 'operator', 'viewer'), getAlertById);
+router.patch('/:id/acknowledge', requireRoles('admin', 'operator'), acknowledgeAlert);
+router.patch('/:id/resolve', requireRoles('admin', 'operator'), resolveAlert);
 
 module.exports = router;

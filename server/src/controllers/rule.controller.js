@@ -15,7 +15,19 @@
 
 const Rule = require('../models/rule.model');
 const liveRuleRegistry = require('../services/liveRuleRegistry.service');
-const { createRuleLifecycleCallbacks } = require('../services/alert.service');
+const { createRuleLifecycleCallbacks, clearAlertCooldowns } = require('../services/alert.service');
+const { emitRuleStatus } = require('../services/socketManager');
+const { publishRuleLifecycleEvent } = require('../services/redis.service');
+const { runWithGraphLock } = require('../services/ruleSync.service');
+
+const parseOptionalCooldownMs = (rawValue) => {
+  if (rawValue === undefined) return { provided: false, value: undefined };
+  if (rawValue === null || rawValue === '') return { provided: true, value: null };
+  if (typeof rawValue !== 'number' || !Number.isFinite(rawValue) || rawValue < 0) {
+    return { provided: true, error: 'cooldownMs must be null or a non-negative finite number.' };
+  }
+  return { provided: true, value: rawValue };
+};
 
 /**
  * Creates a new visual rule in MongoDB.
@@ -33,15 +45,21 @@ const createRule = async (req, res, next) => {
       });
     }
 
-    const graphId = (payload.graphId || '').toString().trim();
+    const graphId = typeof payload.graphId === 'string' ? payload.graphId.trim() : '';
     if (!graphId) {
       return res.status(400).json({
         status: 'error',
         message: 'graphId is required and must be a non-empty string.'
       });
     }
+    if (/\s/.test(graphId)) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'graphId cannot contain whitespace.'
+      });
+    }
 
-    const name = (payload.name || '').toString().trim();
+    const name = typeof payload.name === 'string' ? payload.name.trim() : '';
     if (!name) {
       return res.status(400).json({
         status: 'error',
@@ -49,19 +67,61 @@ const createRule = async (req, res, next) => {
       });
     }
 
+    if (payload.nodes !== undefined && !Array.isArray(payload.nodes)) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'nodes must be an array.'
+      });
+    }
+
+    if (payload.edges !== undefined && !Array.isArray(payload.edges)) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'edges must be an array.'
+      });
+    }
+
+    if (
+      payload.scope !== undefined &&
+      (!payload.scope || typeof payload.scope !== 'object' || Array.isArray(payload.scope))
+    ) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'scope must be a JSON object.'
+      });
+    }
+
+    const cooldownParsed = parseOptionalCooldownMs(payload.cooldownMs);
+    if (cooldownParsed.error) {
+      return res.status(400).json({
+        status: 'error',
+        message: cooldownParsed.error
+      });
+    }
+
     // Never allow client to inject internal fields or force active on create
     const ruleDoc = new Rule({
       graphId,
       name,
-      description: payload.description ? String(payload.description).trim() : '',
+      description: typeof payload.description === 'string' ? payload.description.trim() : '',
       scope: payload.scope || undefined,
       nodes: payload.nodes || [],
       edges: payload.edges || [],
+      ...(cooldownParsed.provided ? { cooldownMs: cooldownParsed.value } : {}),
       active: false
     });
 
     // Document-level .save() invokes pre('validate') for graph topological and cycle checks
     const savedRule = await ruleDoc.save();
+
+    emitRuleStatus({
+      graphId: savedRule.graphId,
+      name: savedRule.name,
+      event: 'created',
+      active: false,
+      isLive: false,
+      runtime: null
+    });
 
     return res.status(201).json({
       status: 'success',
@@ -102,15 +162,44 @@ const getAllRules = async (req, res, next) => {
   try {
     const query = {};
 
-    if (req.query.active !== undefined) {
-      query.active = req.query.active === 'true';
+    if (req.query.active !== undefined && req.query.active !== '') {
+      const rawActive = typeof req.query.active === 'string' ? req.query.active.trim().toLowerCase() : '';
+      if (rawActive !== 'true' && rawActive !== 'false') {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Query parameter "active" must be "true" or "false".'
+        });
+      }
+      query.active = rawActive === 'true';
     }
 
-    if (req.query.deviceId && typeof req.query.deviceId === 'string') {
+    if (req.query.deviceId !== undefined && req.query.deviceId !== '') {
+      if (typeof req.query.deviceId !== 'string') {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Query parameter "deviceId" must be a string.'
+        });
+      }
       query['scope.deviceId'] = req.query.deviceId.trim();
     }
 
-    if (req.query.location && typeof req.query.location === 'string') {
+    if (req.query.deviceType !== undefined && req.query.deviceType !== '') {
+      if (typeof req.query.deviceType !== 'string') {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Query parameter "deviceType" must be a string.'
+        });
+      }
+      query['scope.deviceType'] = req.query.deviceType.trim();
+    }
+
+    if (req.query.location !== undefined && req.query.location !== '') {
+      if (typeof req.query.location !== 'string') {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Query parameter "location" must be a string.'
+        });
+      }
       query['scope.location'] = req.query.location.trim();
     }
 
@@ -202,61 +291,188 @@ const updateRule = async (req, res, next) => {
       });
     }
 
-    const rule = await Rule.findOne({ graphId });
-    if (!rule) {
-      return res.status(404).json({
-        status: 'error',
-        message: `Rule with graphId "${graphId}" not found.`
-      });
-    }
-
-    // Reject updates to rules that are currently active in the registry or marked active
-    if (liveRuleRegistry.isRuleActive(graphId) || rule.active) {
-      return res.status(409).json({
-        status: 'error',
-        message: `Cannot update active rule "${graphId}". Deactivate the rule before editing its definition.`
-      });
-    }
-
-    // graphId is immutable during updates
-    if (payload.graphId !== undefined && payload.graphId.toString().trim() !== graphId) {
-      return res.status(400).json({
-        status: 'error',
-        message: 'graphId is immutable and cannot be modified.'
-      });
-    }
-
-    // Apply mutable fields only
-    if (payload.name !== undefined) {
-      const name = payload.name.toString().trim();
-      if (!name) {
-        return res.status(400).json({
-          status: 'error',
-          message: 'Rule name cannot be empty.'
-        });
+    const outcome = await runWithGraphLock(graphId, async () => {
+      const rule = await Rule.findOne({ graphId });
+      if (!rule) {
+        return {
+          status: 404,
+          body: {
+            status: 'error',
+            message: `Rule with graphId "${graphId}" not found.`
+          }
+        };
       }
-      rule.name = name;
+
+      // Reject updates to rules that are currently active in the registry or marked active
+      if (liveRuleRegistry.isRuleActive(graphId) || rule.active) {
+        return {
+          status: 409,
+          body: {
+            status: 'error',
+            message: `Cannot update active rule "${graphId}". Deactivate the rule before editing its definition.`
+          }
+        };
+      }
+
+      // graphId is immutable during updates
+      if (payload.graphId !== undefined && payload.graphId.toString().trim() !== graphId) {
+        return {
+          status: 400,
+          body: {
+            status: 'error',
+            message: 'graphId is immutable and cannot be modified.'
+          }
+        };
+      }
+
+      // Apply mutable fields only
+      if (payload.name !== undefined) {
+        const name = typeof payload.name === 'string' ? payload.name.trim() : '';
+        if (!name) {
+          return {
+            status: 400,
+            body: {
+              status: 'error',
+              message: 'Rule name cannot be empty.'
+            }
+          };
+        }
+        rule.name = name;
+      }
+
+      if (payload.description !== undefined) {
+        if (typeof payload.description !== 'string') {
+          return {
+            status: 400,
+            body: {
+              status: 'error',
+              message: 'description must be a string.'
+            }
+          };
+        }
+        rule.description = payload.description.trim();
+      }
+
+      if (payload.scope !== undefined) {
+        if (!payload.scope || typeof payload.scope !== 'object' || Array.isArray(payload.scope)) {
+          return {
+            status: 400,
+            body: {
+              status: 'error',
+              message: 'scope must be a JSON object.'
+            }
+          };
+        }
+        rule.scope = payload.scope;
+      }
+
+      if (payload.nodes !== undefined) {
+        if (!Array.isArray(payload.nodes)) {
+          return {
+            status: 400,
+            body: {
+              status: 'error',
+              message: 'nodes must be an array.'
+            }
+          };
+        }
+        rule.nodes = payload.nodes;
+      }
+
+      if (payload.edges !== undefined) {
+        if (!Array.isArray(payload.edges)) {
+          return {
+            status: 400,
+            body: {
+              status: 'error',
+              message: 'edges must be an array.'
+            }
+          };
+        }
+        rule.edges = payload.edges;
+      }
+
+      if (payload.cooldownMs !== undefined) {
+        const cooldownParsed = parseOptionalCooldownMs(payload.cooldownMs);
+        if (cooldownParsed.error) {
+          return {
+            status: 400,
+            body: {
+              status: 'error',
+              message: cooldownParsed.error
+            }
+          };
+        }
+        rule.cooldownMs = cooldownParsed.value;
+      }
+
+      rule.lastError = null;
+      rule.lastErrorAt = null;
+
+      // Execute full Mongoose schema & pre('validate') Kahn's algorithm DAG validation before atomic update
+      await rule.validate();
+
+      const validatedObj = rule.toObject();
+      const updateFields = {
+        name: validatedObj.name,
+        description: validatedObj.description,
+        scope: validatedObj.scope,
+        nodes: validatedObj.nodes,
+        edges: validatedObj.edges,
+        cooldownMs: validatedObj.cooldownMs,
+        lastError: null,
+        lastErrorAt: null
+      };
+
+      // Atomic precondition: never allow PUT to mutate a rule that was activated concurrently
+      const updatedRule = await Rule.findOneAndUpdate(
+        { graphId, active: false },
+        { $set: updateFields },
+        { returnDocument: 'after' }
+      );
+
+      if (!updatedRule) {
+        const stillExists = await Rule.exists({ graphId });
+        if (!stillExists) {
+          return {
+            status: 404,
+            body: {
+              status: 'error',
+              message: `Rule with graphId "${graphId}" not found.`
+            }
+          };
+        }
+        return {
+          status: 409,
+          body: {
+            status: 'error',
+            message: `Cannot update active rule "${graphId}". Deactivate the rule before editing its definition.`
+          }
+        };
+      }
+
+      return {
+        status: 200,
+        updatedRule
+      };
+    });
+
+    if (!outcome.updatedRule) {
+      return res.status(outcome.status).json(outcome.body);
     }
 
-    if (payload.description !== undefined) {
-      rule.description = String(payload.description).trim();
-    }
+    const { updatedRule } = outcome;
 
-    if (payload.scope !== undefined) {
-      rule.scope = payload.scope;
-    }
+    await publishRuleLifecycleEvent({ event: 'updated', graphId: updatedRule.graphId });
 
-    if (payload.nodes !== undefined) {
-      rule.nodes = payload.nodes;
-    }
-
-    if (payload.edges !== undefined) {
-      rule.edges = payload.edges;
-    }
-
-    // Never allow updating _id, graphId, createdAt, updatedAt, or active via PUT
-    // Document-level .save() executes pre('validate') Kahn's algorithm and schema validators
-    const updatedRule = await rule.save();
+    emitRuleStatus({
+      graphId: updatedRule.graphId,
+      name: updatedRule.name,
+      event: 'updated',
+      active: Boolean(updatedRule.active),
+      isLive: liveRuleRegistry.isRuleActive(updatedRule.graphId),
+      runtime: null
+    });
 
     return res.status(200).json({
       status: 'success',
@@ -294,52 +510,104 @@ const activateRuleHandler = async (req, res, next) => {
       });
     }
 
-    const rule = await Rule.findOne({ graphId });
-    if (!rule) {
-      return res.status(404).json({
-        status: 'error',
-        message: `Rule with graphId "${graphId}" not found.`
-      });
-    }
-
-    // Check if already active in registry
-    if (liveRuleRegistry.isRuleActive(graphId)) {
-      return res.status(409).json({
-        status: 'error',
-        message: `Rule "${graphId}" is already active in the live registry.`
-      });
-    }
-
-    // Step 1: Activate rule in memory with alert & error lifecycle hooks
-    let activationSummary;
-    try {
-      activationSummary = liveRuleRegistry.activateRule(rule, createRuleLifecycleCallbacks(rule));
-      if (activationSummary === false || (activationSummary && activationSummary.activated === false)) {
-        return res.status(400).json({
-          status: 'error',
-          message: `Failed to activate rule "${graphId}" in live registry.`
-        });
+    const outcome = await runWithGraphLock(graphId, async () => {
+      const rule = await Rule.findOne({ graphId });
+      if (!rule) {
+        return {
+          status: 404,
+          body: {
+            status: 'error',
+            message: `Rule with graphId "${graphId}" not found.`
+          }
+        };
       }
-    } catch (compileError) {
-      return res.status(400).json({
-        status: 'error',
-        message: `Failed to compile and activate rule: ${compileError.message}`
-      });
+
+      // Check if already active in registry
+      if (liveRuleRegistry.isRuleActive(graphId)) {
+        return {
+          status: 409,
+          body: {
+            status: 'error',
+            message: `Rule "${graphId}" is already active in the live registry.`
+          }
+        };
+      }
+
+      // Step 1: Activate rule in memory with alert & error lifecycle hooks.
+      // Track persisted updatedAt so stale runtime errors cannot clobber a newer reactivation.
+      const errorSyncState = { expectedUpdatedAt: null };
+      let activationSummary;
+      try {
+        activationSummary = liveRuleRegistry.activateRule(
+          rule,
+          createRuleLifecycleCallbacks(rule, {
+            getExpectedUpdatedAt: () => errorSyncState.expectedUpdatedAt
+          })
+        );
+        if (activationSummary === false || (activationSummary && activationSummary.activated === false)) {
+          return {
+            status: 400,
+            body: {
+              status: 'error',
+              message: `Failed to activate rule "${graphId}" in live registry.`
+            }
+          };
+        }
+      } catch (compileError) {
+        return {
+          status: 400,
+          body: {
+            status: 'error',
+            message: `Failed to compile and activate rule: ${compileError.message}`
+          }
+        };
+      }
+
+      // Step 2: Persist active status in MongoDB
+      try {
+        rule.active = true;
+        rule.lastError = null;
+        rule.lastErrorAt = null;
+        await rule.save();
+        errorSyncState.expectedUpdatedAt = rule.updatedAt ? new Date(rule.updatedAt) : null;
+      } catch (dbError) {
+        // Compensating transaction: roll back in-memory subscription
+        liveRuleRegistry.deactivateRule(graphId);
+        console.error(`[RuleController] Failed to persist active state for "${graphId}", subscription rolled back:`, dbError.message);
+        return {
+          status: 500,
+          body: {
+            status: 'error',
+            message: 'Failed to update rule activation state in database. Live subscription rolled back.'
+          }
+        };
+      }
+
+      const isLive = liveRuleRegistry.isRuleActive(graphId);
+      const runtime = isLive ? liveRuleRegistry.getActiveRule(graphId) : null;
+      return {
+        status: 200,
+        ruleName: rule.name,
+        activationSummary,
+        isLive,
+        runtime
+      };
+    });
+
+    if (outcome.body) {
+      return res.status(outcome.status).json(outcome.body);
     }
 
-    // Step 2: Persist active status in MongoDB
-    try {
-      rule.active = true;
-      await rule.save();
-    } catch (dbError) {
-      // Compensating transaction: roll back in-memory subscription
-      liveRuleRegistry.deactivateRule(graphId);
-      console.error(`[RuleController] Failed to persist active state for "${graphId}", subscription rolled back:`, dbError.message);
-      return res.status(500).json({
-        status: 'error',
-        message: 'Failed to update rule activation state in database. Live subscription rolled back.'
-      });
-    }
+    await publishRuleLifecycleEvent({ event: 'activated', graphId });
+
+    emitRuleStatus({
+      graphId,
+      name: outcome.ruleName,
+      event: 'activated',
+      active: true,
+      isLive: outcome.isLive,
+      runtime: outcome.runtime
+    });
 
     return res.status(200).json({
       status: 'success',
@@ -347,7 +615,7 @@ const activateRuleHandler = async (req, res, next) => {
       data: {
         graphId,
         active: true,
-        activation: activationSummary
+        activation: outcome.activationSummary
       }
     });
   } catch (error) {
@@ -372,70 +640,102 @@ const deactivateRuleHandler = async (req, res, next) => {
       });
     }
 
-    const rule = await Rule.findOne({ graphId });
-    if (!rule) {
-      return res.status(404).json({
-        status: 'error',
-        message: `Rule with graphId "${graphId}" not found.`
-      });
-    }
+    const outcome = await runWithGraphLock(graphId, async () => {
+      const rule = await Rule.findOne({ graphId });
+      if (!rule) {
+        return {
+          status: 404,
+          body: {
+            status: 'error',
+            message: `Rule with graphId "${graphId}" not found.`
+          }
+        };
+      }
 
-    // Step 1: Teardown subscription from in-memory registry
-    const wasLiveInRegistry = liveRuleRegistry.deactivateRule(graphId);
+      // Step 1: Teardown subscription from in-memory registry and clear alert cooldowns
+      const wasLiveInRegistry = liveRuleRegistry.deactivateRule(graphId);
+      clearAlertCooldowns(graphId);
 
-    // Step 2: Persist inactive state in MongoDB
-    try {
-      rule.active = false;
-      await rule.save();
-    } catch (dbError) {
-      let compensationError = null;
-      let restored = false;
+      // Step 2: Persist inactive state in MongoDB
+      try {
+        rule.active = false;
+        rule.lastError = null;
+        rule.lastErrorAt = null;
+        await rule.save();
+      } catch (dbError) {
+        let compensationError = null;
+        let restored = false;
 
-      // Compensating action: If the rule was live, restore its subscription to preserve state alignment
-      if (wasLiveInRegistry) {
-        try {
-          const activationResult = liveRuleRegistry.activateRule(rule, createRuleLifecycleCallbacks(rule));
-          const isNowActive = activationResult !== false &&
-                              (activationResult == null || activationResult.activated !== false) &&
-                              liveRuleRegistry.isRuleActive(graphId);
+        // Compensating action: If the rule was live, restore its subscription to preserve state alignment
+        if (wasLiveInRegistry) {
+          try {
+            const activationResult = liveRuleRegistry.activateRule(rule, createRuleLifecycleCallbacks(rule));
+            const isNowActive = activationResult !== false &&
+                                (activationResult == null || activationResult.activated !== false) &&
+                                liveRuleRegistry.isRuleActive(graphId);
 
-          if (isNowActive) {
-            restored = true;
-            console.warn(`[RuleController] Database deactivation failed for "${graphId}". Subscription successfully restored.`);
-          } else {
-            compensationError = new Error(`activateRule returned non-active result: ${JSON.stringify(activationResult)}`);
+            if (isNowActive) {
+              restored = true;
+              console.warn(`[RuleController] Database deactivation failed for "${graphId}". Subscription successfully restored.`);
+            } else {
+              compensationError = new Error(`activateRule returned non-active result: ${JSON.stringify(activationResult)}`);
+              console.error(
+                `[RuleController] CRITICAL: Database deactivation failed for "${graphId}" (${dbError.message}), ` +
+                `and compensation (subscription restoration) failed: activateRule returned non-active result.`
+              );
+            }
+          } catch (compErr) {
+            compensationError = compErr;
             console.error(
               `[RuleController] CRITICAL: Database deactivation failed for "${graphId}" (${dbError.message}), ` +
-              `and compensation (subscription restoration) failed: activateRule returned non-active result.`
+              `and compensation (subscription restoration) also failed: ${compErr.message}`
             );
           }
-        } catch (compErr) {
-          compensationError = compErr;
-          console.error(
-            `[RuleController] CRITICAL: Database deactivation failed for "${graphId}" (${dbError.message}), ` +
-            `and compensation (subscription restoration) also failed: ${compErr.message}`
-          );
         }
+
+        console.error(`[RuleController] Failed to persist inactive state for "${graphId}":`, dbError.message);
+
+        let message = 'Failed to update rule deactivation state in database.';
+        if (restored) {
+          message = 'Failed to update rule deactivation state in database. Subscription restored.';
+        } else if (compensationError) {
+          message = 'Failed to update rule deactivation state in database, and compensation to restore subscription failed.';
+        }
+
+        return {
+          status: 500,
+          body: {
+            status: 'error',
+            message,
+            details: {
+              subscriptionRestored: restored,
+              ...(compensationError ? { compensationFailed: true } : {})
+            }
+          }
+        };
       }
 
-      console.error(`[RuleController] Failed to persist inactive state for "${graphId}":`, dbError.message);
+      return {
+        status: 200,
+        ruleName: rule.name,
+        wasLiveInRegistry
+      };
+    });
 
-      let message = 'Failed to update rule deactivation state in database.';
-      if (restored) {
-        message = 'Failed to update rule deactivation state in database. Subscription restored.';
-      } else if (compensationError) {
-        message = 'Failed to update rule deactivation state in database, and compensation to restore subscription failed.';
-      }
-
-      return res.status(500).json({
-        status: 'error',
-        message,
-        details: {
-          subscriptionRestored: restored,
-          ...(compensationError ? { compensationFailed: true } : {})
-        }
-      });
+    if (outcome.body) {
+      return res.status(outcome.status).json(outcome.body);
     }
+
+    await publishRuleLifecycleEvent({ event: 'deactivated', graphId });
+
+    emitRuleStatus({
+      graphId,
+      name: outcome.ruleName,
+      event: 'deactivated',
+      active: false,
+      isLive: false,
+      runtime: null
+    });
 
     return res.status(200).json({
       status: 'success',
@@ -443,7 +743,7 @@ const deactivateRuleHandler = async (req, res, next) => {
       data: {
         graphId,
         active: false,
-        wasLiveInRegistry
+        wasLiveInRegistry: outcome.wasLiveInRegistry
       }
     });
   } catch (error) {
@@ -487,90 +787,119 @@ const deleteRule = async (req, res, next) => {
       });
     }
 
-    const rule = await Rule.findOne({ graphId });
-    if (!rule) {
-      return res.status(404).json({
-        status: 'error',
-        message: `Rule with graphId "${graphId}" not found.`
-      });
-    }
-
-    // Step 1: Clean up any active subscription in the live registry
-    const wasLiveInRegistry = liveRuleRegistry.deactivateRule(graphId);
-
-    // Step 2: Delete document from MongoDB
-    try {
-      await rule.deleteOne();
-    } catch (deleteError) {
-      let compensationError = null;
-      let restored = false;
-
-      // Compensating action: If rule was actively running, verify whether document
-      // still exists before attempting subscription restoration.
-      // Mitigates ghost subscriptions if deleteOne() actually deleted the document
-      // but write acknowledgement failed due to network socket timeout.
-      if (wasLiveInRegistry) {
-        try {
-          let docStillExists = null;
-          try {
-            docStillExists = await Rule.exists({ graphId });
-          } catch (existsErr) {
-            console.error(
-              `[RuleController] CRITICAL: Existence check failed for "${graphId}" following delete error (${deleteError.message}): ${existsErr.message}. ` +
-              `Refusing blind subscription restoration to prevent potential ghost rule.`
-            );
-            throw existsErr;
+    const outcome = await runWithGraphLock(graphId, async () => {
+      const rule = await Rule.findOne({ graphId });
+      if (!rule) {
+        return {
+          status: 404,
+          body: {
+            status: 'error',
+            message: `Rule with graphId "${graphId}" not found.`
           }
+        };
+      }
 
-          if (docStillExists) {
-            const activationResult = liveRuleRegistry.activateRule(rule, createRuleLifecycleCallbacks(rule));
-            const isNowActive = activationResult !== false &&
-                                (activationResult == null || activationResult.activated !== false) &&
-                                liveRuleRegistry.isRuleActive(graphId);
+      // Step 1: Clean up any active subscription in the live registry and cooldown entries
+      const wasLiveInRegistry = liveRuleRegistry.deactivateRule(graphId);
+      clearAlertCooldowns(graphId);
 
-            if (isNowActive) {
-              restored = true;
-              console.warn(`[RuleController] deleteOne() failed for rule "${graphId}" and document still exists. Subscription successfully restored.`);
-            } else {
-              compensationError = new Error(`activateRule returned non-active result: ${JSON.stringify(activationResult)}`);
+      // Step 2: Delete document from MongoDB
+      try {
+        await rule.deleteOne();
+      } catch (deleteError) {
+        let compensationError = null;
+        let restored = false;
+
+        // Compensating action: If rule was actively running, verify whether document
+        // still exists before attempting subscription restoration.
+        // Mitigates ghost subscriptions if deleteOne() actually deleted the document
+        // but write acknowledgement failed due to network socket timeout.
+        if (wasLiveInRegistry) {
+          try {
+            let docStillExists = null;
+            try {
+              docStillExists = await Rule.exists({ graphId });
+            } catch (existsErr) {
               console.error(
-                `[RuleController] CRITICAL: deleteOne() failed for rule "${graphId}" (${deleteError.message}), ` +
-                `and compensation (subscription restoration) failed: activateRule returned non-active result.`
+                `[RuleController] CRITICAL: Existence check failed for "${graphId}" following delete error (${deleteError.message}): ${existsErr.message}. ` +
+                `Refusing blind subscription restoration to prevent potential ghost rule.`
+              );
+              throw existsErr;
+            }
+
+            if (docStillExists) {
+              const activationResult = liveRuleRegistry.activateRule(rule, createRuleLifecycleCallbacks(rule));
+              const isNowActive = activationResult !== false &&
+                                  (activationResult == null || activationResult.activated !== false) &&
+                                  liveRuleRegistry.isRuleActive(graphId);
+
+              if (isNowActive) {
+                restored = true;
+                console.warn(`[RuleController] deleteOne() failed for rule "${graphId}" and document still exists. Subscription successfully restored.`);
+              } else {
+                compensationError = new Error(`activateRule returned non-active result: ${JSON.stringify(activationResult)}`);
+                console.error(
+                  `[RuleController] CRITICAL: deleteOne() failed for rule "${graphId}" (${deleteError.message}), ` +
+                  `and compensation (subscription restoration) failed: activateRule returned non-active result.`
+                );
+              }
+            } else {
+              console.warn(
+                `[RuleController] deleteOne() threw an error for rule "${graphId}", but document no longer exists in database. ` +
+                `Subscription not restored to prevent ghost rule.`
               );
             }
-          } else {
-            console.warn(
-              `[RuleController] deleteOne() threw an error for rule "${graphId}", but document no longer exists in database. ` +
-              `Subscription not restored to prevent ghost rule.`
+          } catch (compErr) {
+            compensationError = compErr;
+            console.error(
+              `[RuleController] CRITICAL: deleteOne() failed for rule "${graphId}" (${deleteError.message}), ` +
+              `and compensation (subscription restoration) could not be completed: ${compErr.message}`
             );
           }
-        } catch (compErr) {
-          compensationError = compErr;
-          console.error(
-            `[RuleController] CRITICAL: deleteOne() failed for rule "${graphId}" (${deleteError.message}), ` +
-            `and compensation (subscription restoration) could not be completed: ${compErr.message}`
-          );
         }
+
+        console.error(`[RuleController] Failed to delete rule "${graphId}":`, deleteError.message);
+
+        let message = 'Failed to delete rule from database.';
+        if (restored) {
+          message = 'Failed to delete rule from database. Active subscription restored.';
+        } else if (compensationError) {
+          message = 'Failed to delete rule from database, and compensation to restore subscription failed.';
+        }
+
+        return {
+          status: 500,
+          body: {
+            status: 'error',
+            message,
+            details: {
+              subscriptionRestored: restored,
+              ...(compensationError ? { compensationFailed: true } : {})
+            }
+          }
+        };
       }
 
-      console.error(`[RuleController] Failed to delete rule "${graphId}":`, deleteError.message);
+      return {
+        status: 200,
+        ruleName: rule.name
+      };
+    });
 
-      let message = 'Failed to delete rule from database.';
-      if (restored) {
-        message = 'Failed to delete rule from database. Active subscription restored.';
-      } else if (compensationError) {
-        message = 'Failed to delete rule from database, and compensation to restore subscription failed.';
-      }
-
-      return res.status(500).json({
-        status: 'error',
-        message,
-        details: {
-          subscriptionRestored: restored,
-          ...(compensationError ? { compensationFailed: true } : {})
-        }
-      });
+    if (outcome.body) {
+      return res.status(outcome.status).json(outcome.body);
     }
+
+    await publishRuleLifecycleEvent({ event: 'deleted', graphId });
+
+    emitRuleStatus({
+      graphId,
+      name: outcome.ruleName,
+      event: 'deleted',
+      active: false,
+      isLive: false,
+      runtime: null
+    });
 
     return res.status(200).json({
       status: 'success',
