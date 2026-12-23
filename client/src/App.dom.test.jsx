@@ -767,7 +767,7 @@ describe('Interactive Auth, RBAC & Session Security Flows (RTL + jsdom)', () => 
     expect(sockUser1.disconnect).toHaveBeenCalled();
 
     await user.type(screen.getByLabelText('Email or Username'), 'bob');
-    await user.type(screen.getByLabelText('Password'), 'BobSecret123');
+    await user.type(screen.getByLabelText('Password'), 'test-only-password');
     await user.click(screen.getByRole('button', { name: /Sign In/i }));
 
     expect(await screen.findByText('Observed Devices')).toBeInTheDocument();
