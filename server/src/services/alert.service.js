@@ -18,6 +18,7 @@ const Alert = require('../models/alert.model');
 const Rule = require('../models/rule.model');
 const liveRuleRegistry = require('./liveRuleRegistry.service');
 const { emitAlert, emitRuleExecution, emitRuleStatus } = require('./socketManager');
+const { publishRuleLifecycleEvent } = require('./redis.service');
 const { sendWebhookNotifications } = require('./webhookNotifier.service');
 const { sendSmsNotifications } = require('./smsNotifier.service');
 
@@ -280,11 +281,17 @@ const handleRuleAlert = (rule, result, options = {}) => {
 
 /**
  * Synchronizes runtime rule pipeline termination to MongoDB and Socket.IO dashboard clients,
- * unless the rule was already replaced/reactivated in liveRuleRegistry.
+ * using a conditional MongoDB update so stale errors cannot overwrite a concurrent reactivation
+ * or emit/publish error notifications for deleted/already-deactivated rules.
  */
-const syncRuleRuntimeError = (graphId, ruleName, streamErr) => {
+const syncRuleRuntimeError = (graphId, ruleName, streamErr, options = {}) => {
   const safeError = sanitizeRuntimeErrorMessage(streamErr);
   const errorAt = new Date();
+  const rawExpectedUpdatedAt = typeof options.getExpectedUpdatedAt === 'function'
+    ? options.getExpectedUpdatedAt()
+    : options.expectedUpdatedAt;
+  const expectedUpdatedAt = rawExpectedUpdatedAt ? new Date(rawExpectedUpdatedAt) : null;
+  const hasValidExpectedUpdatedAt = Boolean(expectedUpdatedAt && Number.isFinite(expectedUpdatedAt.getTime()));
 
   const work = (async () => {
     try {
@@ -293,8 +300,12 @@ const syncRuleRuntimeError = (graphId, ruleName, streamErr) => {
       }
 
       if (mongoose.connection && mongoose.connection.readyState === 1) {
-        await Rule.updateOne(
-          { graphId },
+        const filter = { graphId, active: true };
+        if (hasValidExpectedUpdatedAt) {
+          filter.updatedAt = expectedUpdatedAt;
+        }
+        const updateResult = await Rule.updateOne(
+          filter,
           {
             $set: {
               active: false,
@@ -303,6 +314,17 @@ const syncRuleRuntimeError = (graphId, ruleName, streamErr) => {
             }
           }
         );
+
+        const matchedCount = typeof updateResult?.matchedCount === 'number'
+          ? updateResult.matchedCount
+          : (typeof updateResult?.n === 'number' ? updateResult.n : 0);
+
+        if (matchedCount === 0) {
+          return { synced: false, reason: 'unmatched' };
+        }
+
+        // Only publish error lifecycle hint after MongoDB actually matched and updated an active rule
+        await publishRuleLifecycleEvent({ event: 'error', graphId });
       }
 
       emitRuleStatus({
@@ -339,6 +361,7 @@ const createRuleLifecycleCallbacks = (rule, options = {}) => {
   const rawRule = rule && typeof rule.toObject === 'function' ? rule.toObject() : (rule || {});
   const graphId = String(rawRule.graphId || rawRule.id || 'unknown').trim();
   const ruleName = String(rawRule.name || graphId).trim();
+  const defaultExpectedUpdatedAt = rawRule.updatedAt ? new Date(rawRule.updatedAt) : null;
 
   return {
     onResult: (result, runtimeSummary) => {
@@ -368,7 +391,14 @@ const createRuleLifecycleCallbacks = (rule, options = {}) => {
           options.onError(streamErr);
         } catch (_) {}
       }
-      syncRuleRuntimeError(graphId, ruleName, streamErr);
+      const syncOpts = typeof options.getExpectedUpdatedAt === 'function'
+        ? { getExpectedUpdatedAt: options.getExpectedUpdatedAt }
+        : options.expectedUpdatedAt !== undefined
+          ? { expectedUpdatedAt: options.expectedUpdatedAt }
+          : defaultExpectedUpdatedAt
+            ? { expectedUpdatedAt: defaultExpectedUpdatedAt }
+            : {};
+      syncRuleRuntimeError(graphId, ruleName, streamErr, syncOpts);
     }
   };
 };

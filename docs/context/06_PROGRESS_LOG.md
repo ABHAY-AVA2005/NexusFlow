@@ -1216,3 +1216,63 @@ The following tasks remain pending and will proceed once the compiler contract i
 - **Live Redis Test 6 is pending GitHub Actions** (`REDIS_TEST_URL` was unset locally and no Redis server is installed on this Windows host; live `redis@6.4.0` + `@socket.io/redis-adapter@8.3.0` interop will execute against `redis:7-alpine` in CI).
 - **Live Docker Redis runtime verification is pending** (including live execution of the `/tmp/redis.conf` PID 1 entrypoint in `docker-compose.redis.yml`, image builds, and `docker-smoke-test`).
 - **Local Docker Desktop Linux Engine was unavailable** (`//./pipe/dockerDesktopLinuxEngine` not running on this Windows host).
+
+---
+
+## Checkpoint 10 — Multi-Instance Rule Lifecycle Synchronization
+
+| Field | Value |
+|---|---|
+| **Branch** | `kajal-backend` |
+| **Base Commit** | `f985089` |
+| **Status** | Implemented & Verified Locally (live Redis Test 8 pending GitHub Actions) |
+
+### Completed Work
+1. **Redis Rule Lifecycle Pub/Sub Channel (`server/src/services/redis.service.js`)**:
+   - Added `${keyPrefix}rules:lifecycle` Pub/Sub channel alongside `${keyPrefix}socket:revocations` with a single stable `_ruleLifecycleMessageListener` and independent `_ruleLifecycleSubscribedClient` / `_ruleLifecycleChannelSubscribed` tracking so reconnects never register duplicate listeners and partial subscribe failures retry safely.
+   - Added `publishRuleLifecycleEvent()` (bounded by `REDIS_COMMAND_TIMEOUT_MS`), `onRuleLifecycleEvent()`, `onRuleLifecycleResyncNeeded()`, and `getRuleLifecycleChannel()`.
+   - Strictly validated `event` (`activated`, `deactivated`, `updated`, `deleted`, `error`) and non-whitespace `graphId`, ignored self-originated `originInstanceId` messages, scrubbed credentials from publish errors, and exposed `ruleLifecycleChannelSubscribed` / `ruleLifecyclePublishFailures` in `getRedisHealth()`.
+   - Malformed rule lifecycle control frames trigger reconciliation via `onRuleLifecycleResyncNeeded` **without** triggering `onRedisDisconnect` (so dashboard sockets are not falsely quarantined).
+   - `isRedisReady()` depends strictly on Redis `command`/`pub`/`sub` readiness and the security-critical `socket:revocations` subscription (preserving fail-closed revocation and rate-limiting behavior). `rules:lifecycle` subscription health is reported separately via `getRedisHealth()`. Lifecycle-only resubscribe failures do not falsely mark Redis unready or quarantine dashboards; instead, control-channel resubscription uses bounded exponential retries on an `.unref()`'d timer (`MAX_RESUBSCRIBE_RETRIES=10`) and triggers MongoDB reconciliation (`channel_resubscribed`) on recovery. New state and retry timers are cleaned up in `closeRedis()` and `resetRedisTestState()`.
+2. **Authoritative Rule Fingerprint Snapshots (`server/src/services/liveRuleRegistry.service.js`)**:
+   - Added recursively canonicalized deterministic SHA-256 `computeRuleFingerprint()` (sorted object keys and deterministically ordered `nodes`/`edges`) covering `{ name, scope, cooldownMs, nodes, edges }` and recorded `sourceUpdatedAt` / `sourceFingerprint` on registry entries.
+   - Exported `getActiveRuleSnapshot()` and `getActiveRuleSnapshots()` without altering existing `getActiveRule()` / `getActiveRules()` return shapes.
+3. **Rule Sync Service (`server/src/services/ruleSync.service.js`)**:
+   - Implemented MongoDB-authoritative cross-instance rule lifecycle synchronization (`initRuleSync`, `stopRuleSync`, `runWithGraphLock`, `syncRuleFromDatabase`, `handleRemoteRuleLifecycleEvent`, `reconcileActiveRules`, `getRuleSyncStats`, `resetRuleSyncTestState`).
+   - Enforced per-`graphId` promise-chain serialization (`_graphQueues`, shared with REST lifecycle controllers via `runWithGraphLock()`) with rejection-safe cleanup (`current.then(cleanup, cleanup)`) while letting independent rules synchronize concurrently.
+   - Never activates, restarts, or deactivates solely from a Pub/Sub payload — every mutation re-reads MongoDB (`Rule.findOne({ graphId })`) so stale or out-of-order `activated` hints cannot resurrect inactive, deleted, or errored rules.
+   - Implemented bounded periodic reconciliation (default `RULE_SYNC_RECONCILE_INTERVAL_MS=15000`, clamped to `MIN_RECONCILE_INTERVAL_MS=1000`, `.unref()`'d timer) with generation-scoped coalescing (`_reconcileInFlight` / `_reconcileInFlightGen` / `_reconcilePending`), steady-state fingerprint fast path, Redis reconnect recovery, throttled malformed-frame resync recovery, and per-rule fault isolation that never mutates persisted MongoDB `active` flags on compile/activation failure.
+   - Added `_generation` guard in `stopRuleSync()` so in-flight async transitions started prior to shutdown cannot mutate `liveRuleRegistry` after stop (while preserving `_graphQueues` for in-flight REST handlers).
+   - Strict no-op when `REDIS_ENABLED=false`. Never calls `process.exit()`.
+4. **Controllers, Persistent Runtime-Error Policy & Server Lifecycle (`server/src/controllers/rule.controller.js`, `server/src/services/alert.service.js`, `server/server.js`, `server/src/config/env.js`, `server/.env.example`, `.env.docker.example`)**:
+   - Coordinated `updateRule`, `activateRuleHandler`, `deactivateRuleHandler`, and `deleteRule` via `runWithGraphLock()`, used atomic `Rule.findOneAndUpdate({ graphId, active: false }, ...)` in `updateRule` after `rule.validate()`, computed `isLive`/`runtime` from actual registry state on activation, and published `updated`, `activated`, `deactivated`, and `deleted` lifecycle hints **after** MongoDB persistence succeeds (outside the lock).
+   - Updated `syncRuleRuntimeError()` in `alert.service.js` to use conditional `Rule.updateOne({ graphId, active: true, ...(expectedUpdatedAt ? { updatedAt: expectedUpdatedAt } : {}) }, ...)` and to publish `error` / emit `rule:status` **only when `matchedCount > 0`**; reconciliation never restarts persisted errored rules until an operator explicitly reactivates them.
+   - Started `initRuleSync()` + startup `reconcileActiveRules()` in `server.js` after `initRedis()`, and called `stopRuleSync()` in both startup-failure cleanup and `gracefulShutdown()` before `liveRuleRegistry.clearRegistry()` and `closeRedis()`.
+   - Added `RULE_SYNC_RECONCILE_INTERVAL_MS` to `env.js` and env templates (including `1000ms` minimum clamping documentation).
+5. **Tests & Documentation (`server/tests/ruleSync.test.js`, `server/tests/redisScaling.test.js`, `server/package.json`, `README.md`)**:
+   - Added `server/tests/ruleSync.test.js` (**116** local assertions across 8 test groups, including H1–H3 and M1–M6 regression tests, + live Redis Test 8 gated on `REDIS_TEST_URL`) and added `npm run test:rule-sync` and inclusion in `npm test`.
+   - Updated `server/tests/redisScaling.test.js` Test 7 to verify per-channel subscribe counts (`socket:revocations` + `rules:lifecycle`, each subscribed exactly once across 3 reconnect cycles; 59/59 passed).
+   - Updated stale test-count and Redis-limitation entries in `README.md`.
+
+### Out of Scope (Deferred to Checkpoint 11)
+- Distributed Redis-backed alert cooldowns and Lua cooldown scripts remain per-process (`_alertCooldowns`).
+
+### Deferred Low-Priority Findings (Checkpoint 10 Review)
+1. **Premature cooldown clearing before confirming rule restart**: In `syncRuleFromDatabase()`, `_clearCooldownsFn(graphId)` executes before `activateRule()` finishes validating/recompiling the updated definition.
+2. **`GRAPH_ID_REGEX` length mismatch**: `redis.service.js` validates `graphId` length as `1–200` characters, whereas `rule.model.js` and `rule.controller.js` do not enforce a `200`-character upper bound (longer IDs skip Pub/Sub hints and rely on reconciliation).
+3. **Unused `sourceUpdatedAt` snapshot field**: `liveRuleRegistry.getActiveRuleSnapshot()` / `getActiveRuleSnapshots()` record and return `sourceUpdatedAt`, which `ruleSync.service.js` does not currently consume.
+4. **Missing local `rule:status` emission after reconciliation**: When periodic or reconnect reconciliation heals a missed Pub/Sub event, `ruleSync.service.js` does not emit a local `rule:status` refresh event for connected dashboards.
+5. **`MIN_RECONCILE_INTERVAL_MS` clamping documentation**: Values below `1000ms` are clamped to `1000ms` in `ruleSync.service.js` (now documented in `server/.env.example` and `.env.docker.example`).
+6. **Pre-fix review artifacts requiring exclusion from Git staging**: Untracked `checkpoint10-review.diff` and `checkpoint10-review-utf8.diff` in the repository root are pre-fix review artifacts and must not be staged or committed.
+
+### Verification Commands & Results
+- **Targeted Tests (`ruleSync.test.js`, `redisScaling.test.js` vs. temp `mongod` v9.0)**: `ruleSync`: **116/116 passed** (`exit 0`, Test 8 live Redis skipped locally without `REDIS_TEST_URL`); `redisScaling`: **59/59 passed** (`exit 0`, Test 6 live Redis skipped locally without `REDIS_TEST_URL`).
+- **Backend Full Regression (`cd server; npm.cmd test` vs. temp `mongod` v9.0, `REDIS_ENABLED=false`)**: **20 suites, 1,160 assertions passed, 0 failed** (`exit 0`).
+- **Frontend Tests (`cd client; npm.cmd test`)**: **11 test files, 70 tests passed, 0 failed** (`exit 0`).
+- **Frontend Production Build (`cd client; VITE_API_BASE_URL=/ VITE_SOCKET_URL=/ npm.cmd run build`)**: **Passed** (`1,706` modules transformed, `exit 0`).
+- **Docker Compose Config Validation**: Base `docker-compose.yml` **passed (`exit 0`)**; overlay `-f docker-compose.yml -f docker-compose.redis.yml` **passed (`exit 0`)** with synthetic env and **failed fast (`exit 1`)** when `REDIS_PASSWORD`/`REDIS_URL` are missing.
+- **Smoke-Test Unit Tests (`node --test scripts/smoke-test-docker.test.mjs`)**: **4 passed, 0 failed** (`exit 0`).
+
+### Limitations / Pending Verification
+- **Live Redis Test 8 (`ruleSync.test.js`) and Test 6 (`redisScaling.test.js`) are pending GitHub Actions** (`REDIS_TEST_URL` unset locally; no local Redis server installed on this Windows host).
+- **Live Docker image builds and Compose smoke tests remain CI-verified** (local Docker Desktop Linux Engine is unavailable on this Windows host).

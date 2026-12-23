@@ -26,6 +26,7 @@ const { bootstrapAdminUser } = require('./src/services/auth.service');
 const { initRedis, closeRedis } = require('./src/services/redis.service');
 const { initializeSocket } = require('./src/services/socketManager');
 const { hydrateRules } = require('./src/services/ruleHydration.service');
+const { initRuleSync, stopRuleSync, reconcileActiveRules } = require('./src/services/ruleSync.service');
 const liveRuleRegistry = require('./src/services/liveRuleRegistry.service');
 const { telemetryBatcher } = require('./src/services/telemetryBatcher.service');
 const { flushPendingAlerts } = require('./src/services/alert.service');
@@ -157,6 +158,9 @@ const startServer = async () => {
     // Throws on failure (after cleaning up partial clients) so startServer controls teardown.
     if (config.redisEnabled) {
       await initRedis();
+      initRuleSync();
+      // Close any startup window between hydrateRules() and Redis Pub/Sub subscription
+      await reconcileActiveRules();
     }
 
     // Create an explicit HTTP server so both Express and Socket.IO
@@ -182,6 +186,7 @@ const startServer = async () => {
       if (io) await io.close();
       else if (server && server.listening) await new Promise((resolve) => server.close(resolve));
     } catch (_) {}
+    try { stopRuleSync(); } catch (_) {}
     try { liveRuleRegistry.clearRegistry(); } catch (_) {}
     try { await telemetryBatcher.shutdown(); } catch (_) {}
     try { telemetryRateLimiter.stop(); } catch (_) {}
@@ -247,6 +252,14 @@ const gracefulShutdown = async (signal) => {
       console.log('Telemetry batcher flushed and closed.');
     } catch (batchErr) {
       console.error(`Error shutting down telemetry batcher: ${batchErr.message}`);
+    }
+
+    // Step 2b: Stop multi-instance rule sync before tearing down registry/Redis
+    try {
+      stopRuleSync();
+      console.log('Rule lifecycle sync stopped.');
+    } catch (syncErr) {
+      console.error(`Error stopping rule sync during shutdown: ${syncErr.message}`);
     }
 
     // Step 3: Clean up live rule registry subscriptions synchronously

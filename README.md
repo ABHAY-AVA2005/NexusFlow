@@ -443,8 +443,8 @@ Automated CI runs on every push to `kajal-backend` and every pull request target
   node scripts/smoke-test-docker.mjs
   ```
 - **Verification Status (Local vs. GitHub Actions)**:
-  - **Locally verified**: Backend suite (18 suites, 930 assertions), frontend suite (11 files, 70 tests), Vite reverse-proxy production build, `scripts/smoke-test-docker.mjs` syntax check, `.github/workflows/ci.yml` YAML validation, and `docker compose config --quiet` (valid + missing-secret fail-fast).
-  - **GitHub Actions checks (not executed locally because Docker Desktop Linux Engine is stopped on this Windows host)**: `nginx -t` inside `nginxinc/nginx-unprivileged:1.27-alpine`, Buildx image builds (`backend` and `frontend`), and the live `docker-smoke-test` runtime job (container startup, health checks, live Nginx/API/Socket.IO proxying, container restarts, and `mongo_data` persistence).
+  - **Locally verified**: Backend suite (20 suites, 1,160 assertions; live Redis tests skipped locally without `REDIS_TEST_URL`), frontend suite (11 files, 70 tests), Vite reverse-proxy production build (1,706 modules transformed), `scripts/smoke-test-docker.test.mjs` (4/4), and `docker compose config --quiet` (base + opt-in Redis overlay, valid + missing-secret fail-fast).
+  - **GitHub Actions checks (not executed locally because Docker Desktop Linux Engine and Redis server are unavailable on this Windows host)**: `nginx -t` inside `nginxinc/nginx-unprivileged:1.27-alpine`, Buildx image builds (`backend` and `frontend`), the live `docker-smoke-test` runtime job (container startup, health checks, live Nginx/API/Socket.IO proxying, container restarts, and `mongo_data` persistence), and live Redis integration tests (`redis:7-alpine` via `REDIS_TEST_URL`).
 
 ---
 
@@ -463,11 +463,12 @@ Automated CI runs on every push to `kajal-backend` and every pull request target
 ## 13. Known Limitations & Future Enhancements
 
 - **Known Limitations**:
-  - In-memory rate limiting (`server/src/middleware/security.js`) and Socket.IO broadcasts operate per-process (multi-instance horizontal scaling would require a shared Redis store and Socket.IO Redis adapter).
+  - When `REDIS_ENABLED=false` (default single-instance mode), rate limiting (`server/src/middleware/security.js`), Socket.IO broadcasts, and live rule subscriptions operate per-process. Enabling the opt-in Redis overlay (`REDIS_ENABLED=true`, `docker-compose.redis.yml`) enables distributed rate limiting, Socket.IO Redis adapter broadcasting, cross-instance revocation signaling, and multi-instance rule lifecycle synchronization.
+  - Alert cooldown tracking (`_alertCooldowns` in `server/src/services/alert.service.js`) remains per-process (MongoDB's unique `Alert.dedupeKey` still prevents duplicate alert documents for the same `(graphId, telemetryId)`).
   - `MockSmsProvider` records formatted/masked SMS entries in memory and `NotificationLog` rather than connecting to an external carrier gateway.
   - `nodemon` (backend dev-only dependency) carries two moderate transitive `minimatch` advisories (`npm audit --omit=dev` has 0 production vulnerabilities on both `server` and `client`).
 - **Future Enhancements**:
-  - Redis-backed distributed rate limiting and Socket.IO Redis adapter for multi-instance horizontal scaling.
+  - Redis-backed distributed alert cooldowns across backend replicas (planned candidate for Checkpoint 11).
   - Temporal/windowed RxJS operators (`bufferTime`, `windowTime`, rolling averages) in `nodeOperators.js`.
   - Production SMS provider adapter (e.g., Twilio) alongside `MockSmsProvider`.
-  - TLS termination/certificate automation, multi-replica Redis adapters, and automated Playwright E2E regression suite.
+  - TLS termination/certificate automation and automated Playwright E2E regression suite.

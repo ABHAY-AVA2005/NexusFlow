@@ -613,7 +613,7 @@ async function runTests() {
   {
     resetRedisTestState();
     const createdClients = [];
-    let subscribeCalls = 0;
+    const subscribeCallsByChannel = new Map();
 
     await initRedis({
       enabled: true,
@@ -624,7 +624,7 @@ async function runTests() {
         const makeTracked = () => {
           const c = new FakeRedisClient();
           c.subscribe = async (channel, handler) => {
-            subscribeCalls += 1;
+            subscribeCallsByChannel.set(channel, (subscribeCallsByChannel.get(channel) || 0) + 1);
             c.subscriptions.set(channel, handler);
           };
           c.duplicate = () => {
@@ -646,8 +646,10 @@ async function runTests() {
     const unsubRev = onRevocationEvent(() => { revocationCalls += 1; });
     const unsubRec = onRedisReconnect(() => { reconnectCalls += 1; });
 
+    const revChannel = getRevocationChannel('c9-recon:');
     assert(subClient.listenerCount('ready') === 1, 'subClient has exactly 1 consolidated ready listener');
-    assert(subscribeCalls === 1, 'Initial subscribe called once');
+    assert(subscribeCallsByChannel.get(revChannel) === 1, 'Initial revocation subscribe called once');
+    assert(subscribeCallsByChannel.size === 2, 'Initial subscribe registers revocation and rule lifecycle channels once each');
 
     for (let cycle = 1; cycle <= 3; cycle += 1) {
       subClient.isReady = false;
@@ -657,7 +659,10 @@ async function runTests() {
     }
     await wait(20);
 
-    assert(subscribeCalls === 1, '3 reconnect cycles did not re-register duplicate subscribe listeners');
+    assert(
+      Array.from(subscribeCallsByChannel.values()).every((count) => count === 1),
+      '3 reconnect cycles did not re-register duplicate subscribe listeners'
+    );
     assert(reconnectCalls === 3, 'All 3 reconnect cycles notified reconnect listeners exactly once each');
 
     const channelHandler = subClient.subscriptions.get(getRevocationChannel('c9-recon:'));

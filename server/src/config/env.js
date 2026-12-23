@@ -352,6 +352,10 @@ const config = {
   socketRevocationReconcileDegradedIntervalMs: parsePositiveInt(
     process.env.SOCKET_REVOCATION_RECONCILE_DEGRADED_INTERVAL_MS,
     2000
+  ),
+  ruleSyncReconcileIntervalMs: parsePositiveInt(
+    process.env.RULE_SYNC_RECONCILE_INTERVAL_MS,
+    15000
   )
 };
 
