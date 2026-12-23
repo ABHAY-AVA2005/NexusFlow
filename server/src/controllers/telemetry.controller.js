@@ -1,3 +1,8 @@
+/**
+ * @module server/controllers/telemetry
+ * @description Receives validated sensor readings, saves each reading to MongoDB, asks
+ * active rules to evaluate it, and sends a live copy to every connected dashboard.
+ */
 const config = require('../config/env');
 const Telemetry = require('../models/telemetry.model');
 const { publishTelemetry } = require('../services/telemetryStream.service');

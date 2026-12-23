@@ -1,4 +1,9 @@
 /**
+ * @module server/tests/socket
+ * @description Runs a real local Socket.IO server and MongoDB integration. It proves that
+ * clients can connect, invalid readings receive errors, valid readings persist, and every
+ * connected dashboard sees the broadcast.
+ *
  * Socket.IO Integration Test Script
  *
  * Tests:

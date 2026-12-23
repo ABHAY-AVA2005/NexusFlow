@@ -1,6 +1,7 @@
 # Dependencies
 node_modules/
 server/node_modules/
+client/node_modules/
 
 # Environment Variables
 .env
@@ -10,8 +11,17 @@ server/node_modules/
 server/.env
 server/.env.*
 !server/.env.example
+client/.env
+client/.env.*
+!client/.env.example
+
+# Build & Coverage
+dist/
+build/
+coverage/
 
 # Logs
+logs/
 *.log
 npm-debug.log*
 

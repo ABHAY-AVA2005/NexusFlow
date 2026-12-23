@@ -1,3 +1,8 @@
+/**
+ * @module server/models/telemetry
+ * @description Describes exactly how a sensor reading is stored in MongoDB. Field types,
+ * required values, and defaults here prevent inconsistent records from entering the database.
+ */
 const mongoose = require('mongoose');
 
 /**
