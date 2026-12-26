@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 
-const WEBHOOK_ENDPOINT = 'http://localhost:5000/api/alerts/webhook';
+const WEBHOOK_ENDPOINT = 'http://localhost:4000/api/alerts/webhook';
 
 export default function AlertsPanel({ alerts, onClear }) {
   const [filter, setFilter] = useState('ALL'); // 'ALL' | 'CRITICAL'

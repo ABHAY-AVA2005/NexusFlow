@@ -1,10 +1,11 @@
 import { useState, useEffect, useRef } from 'react';
+import { io } from 'socket.io-client';
 
 /**
- * Resilient WebSocket & Simulation Hook for NexusFlow Telemetry.
+ * Resilient Socket.IO & Simulation Hook for NexusFlow Telemetry.
  * Includes manual anomaly injection trigger and live operating profiles.
  */
-export function useTelemetrySocket(url = 'ws://localhost:5000') {
+export function useTelemetrySocket(url = 'http://localhost:4000') {
   const [telemetryData, setTelemetryData] = useState([]);
   const [latestMetric, setLatestMetric] = useState(null);
   const [alerts, setAlerts] = useState([]);
@@ -13,10 +14,8 @@ export function useTelemetrySocket(url = 'ws://localhost:5000') {
   const [sensorSummary, setSensorSummary] = useState({});
   const [simProfile, setSimProfile] = useState('normal'); // 'normal' | 'stress' | 'boiler_focus'
 
-  const wsRef = useRef(null);
+  const socketRef = useRef(null);
   const isPausedRef = useRef(isPaused);
-  const reconnectAttemptsRef = useRef(0);
-  const reconnectTimerRef = useRef(null);
 
   // Sync ref with pause state
   useEffect(() => {
@@ -75,58 +74,57 @@ export function useTelemetrySocket(url = 'ws://localhost:5000') {
     ingest(criticalTelemetry);
   };
 
-  // 1. WebSocket connection manager
+  // 1. Socket.IO connection manager
   useEffect(() => {
-    let isCancelled = false;
+    const socket = io(url, {
+      transports: ['websocket', 'polling'],
+      reconnectionDelay: 2000,
+      reconnectionDelayMax: 10000,
+    });
+    socketRef.current = socket;
 
-    function tryConnect() {
-      if (isCancelled) return;
-      try {
-        const ws = new WebSocket(url);
-        wsRef.current = ws;
+    socket.on('connect', () => {
+      setConnectionStatus('CONNECTED');
+    });
 
-        ws.onopen = () => {
-          if (isCancelled) return;
-          setConnectionStatus('CONNECTED');
-          reconnectAttemptsRef.current = 0;
-        };
-
-        ws.onmessage = (event) => {
-          if (isCancelled) return;
-          try {
-            const data = JSON.parse(event.data);
-            ingest(data);
-          } catch {}
-        };
-
-        ws.onclose = () => {
-          if (isCancelled) return;
-          setConnectionStatus('SIMULATED');
-          scheduleRetry();
-        };
-
-        ws.onerror = () => {
-          if (ws) ws.close();
-        };
-      } catch {
-        setConnectionStatus('SIMULATED');
-        scheduleRetry();
+    socket.on('telemetry:received', (payload) => {
+      const item = payload?.data || payload;
+      const sensorId = item?.sensorId || item?.machineId || item?.metadata?.deviceId;
+      if (item && sensorId) {
+        ingest({
+          ...item,
+          sensorId,
+        });
       }
-    }
+    });
 
-    function scheduleRetry() {
-      if (isCancelled) return;
-      reconnectAttemptsRef.current += 1;
-      const delay = Math.min(3000 * reconnectAttemptsRef.current, 15000);
-      reconnectTimerRef.current = setTimeout(tryConnect, delay);
-    }
+    socket.on('alert:new', (alertDoc) => {
+      if (!alertDoc || isPausedRef.current) return;
+      setAlerts((prev) => [
+        {
+          id: alertDoc._id || alertDoc.id || Date.now() + Math.random(),
+          timestamp: alertDoc.timestamp
+            ? new Date(alertDoc.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+            : new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+          sensorId: alertDoc.sensorId || alertDoc.machineId || 'unknown',
+          message: alertDoc.message || `Alert triggered on ${alertDoc.sensorId || 'sensor'}`,
+          severity: alertDoc.severity || 'HIGH',
+        },
+        ...prev.slice(0, 19),
+      ]);
+    });
 
-    tryConnect();
+    socket.on('disconnect', () => {
+      setConnectionStatus('SIMULATED');
+    });
+
+    socket.on('connect_error', () => {
+      setConnectionStatus('SIMULATED');
+    });
 
     return () => {
-      isCancelled = true;
-      if (wsRef.current) wsRef.current.close();
-      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+      socket.disconnect();
+      socketRef.current = null;
     };
   }, [url]);
 
@@ -154,7 +152,7 @@ export function useTelemetrySocket(url = 'ws://localhost:5000') {
     let index = 0;
 
     const interval = setInterval(() => {
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      if (socketRef.current && socketRef.current.connected) {
         return;
       }
 

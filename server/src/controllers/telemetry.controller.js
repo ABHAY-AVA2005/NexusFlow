@@ -6,6 +6,7 @@
 const config = require('../config/env');
 const Telemetry = require('../models/telemetry.model');
 const { publishTelemetry } = require('../services/telemetryStream.service');
+const { getIO } = require('../services/socketManager');
 const { telemetryBatcher } = require('../services/telemetryBatcher.service');
 const { isValidNumber } = require('../validators/telemetryValidator');
 
@@ -67,6 +68,23 @@ const createTelemetry = async (req, res, next) => {
       publishTelemetry(plainRecord);
     } catch (streamError) {
       console.error('[TelemetryController] Failed to publish telemetry to stream:', streamError.message);
+    }
+
+    // Broadcast to connected Socket.IO dashboard clients
+    const io = getIO();
+    if (io) {
+      io.emit('telemetry:received', {
+        status: 'success',
+        message: 'Telemetry reading recorded and broadcast.',
+        data: {
+          id: savedRecord._id,
+          timestamp: savedRecord.timestamp,
+          metadata: savedRecord.metadata,
+          temperature: savedRecord.temperature,
+          pressure: savedRecord.pressure,
+          vibration: savedRecord.vibration
+        }
+      });
     }
 
     return res.status(201).json({

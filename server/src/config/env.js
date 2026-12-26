@@ -33,7 +33,7 @@ const config = {
   mongodbUri: process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/nexusflow',
   alertWebhookUrl: process.env.ALERT_WEBHOOK_URL || 'http://localhost:4001/webhook',
   nodeEnv: process.env.NODE_ENV || 'development',
-  clientUrl: process.env.CLIENT_URL || 'http://localhost:5173',
+  clientUrl: process.env.CLIENT_URL || ['http://localhost:5173', 'http://localhost:5174'],
   mongoUri: process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/nexusflow',
   jsonBodyLimit: process.env.JSON_BODY_LIMIT || '10mb',
   telemetryBulkMaxItems: parsePositiveInt(process.env.TELEMETRY_BULK_MAX_ITEMS, 5000),

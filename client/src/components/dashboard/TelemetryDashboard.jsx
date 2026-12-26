@@ -115,20 +115,8 @@ export default function TelemetryDashboard() {
 
         {/* Controls Bar */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-          {/* Calibrate Thresholds Button */}
-          <button
-            onClick={() => setIsConfigOpen(true)}
-            style={{
-              background: '#1e293b',
-              color: '#38bdf8',
-              border: '1px solid #38bdf866',
-              borderRadius: '6px',
-              padding: '6px 12px',
-              fontSize: '0.8rem',
-              cursor: 'pointer',
-              fontWeight: '500',
-            }}
-          > <select
+          {/* Simulation Profile Selector */}
+          <select
             value={simProfile}
             onChange={(e) => setSimProfile(e.target.value)}
             title="Switch live telemetry simulation operating profile"
@@ -147,6 +135,21 @@ export default function TelemetryDashboard() {
             <option value="stress">🔥 Profile: Stress (40% Spikes)</option>
             <option value="boiler_focus">🏭 Profile: Boiler-04 Focus</option>
           </select>
+
+          {/* Calibrate Thresholds Button */}
+          <button
+            onClick={() => setIsConfigOpen(true)}
+            style={{
+              background: '#1e293b',
+              color: '#38bdf8',
+              border: '1px solid #38bdf866',
+              borderRadius: '6px',
+              padding: '6px 12px',
+              fontSize: '0.8rem',
+              cursor: 'pointer',
+              fontWeight: '500',
+            }}
+          >
             ⚙️ Calibrate
           </button>
 

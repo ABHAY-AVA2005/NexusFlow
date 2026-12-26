@@ -187,6 +187,7 @@ export default function SensorChart({ data }) {
 
             {/* Critical Threshold Line */}
             <ReferenceLine
+              yAxisId="measurements"
               y={85}
               stroke="#f43f5e"
               strokeDasharray="4 4"
@@ -211,6 +212,7 @@ export default function SensorChart({ data }) {
             {/* 5-Point Simple Moving Average Filter */}
             {showSMA && (
               <Line
+                yAxisId="measurements"
                 type="monotone"
                 dataKey="movingAverage"
                 name="Moving Average (SMA-5)"
@@ -224,6 +226,7 @@ export default function SensorChart({ data }) {
 
             {/* Anomaly Highlight Markers (Red Dots) */}
             <Line
+              yAxisId="measurements"
               type="monotone"
               dataKey="anomalyMarker"
               name="Anomaly Spike"
