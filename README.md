@@ -3,7 +3,7 @@
 > High-Velocity Industrial IoT Telemetry Streaming, Real-Time Analytics & Reactive Visual Rule Compilation
 
 [![Test Suite](https://img.shields.io/badge/tests-15%20passed-success)](server/test)
-[![Ingestion Benchmark](https://img.shields.io/badge/ingestion-7%2C900%2B%20writes%2Fsec-blue)](simulator/loadTest.js)
+[![Ingestion Benchmark](https://img.shields.io/badge/ingestion-3%2C040%20writes%2Fsec-blue)](simulator/loadTest.js)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 ---
@@ -46,7 +46,7 @@ In modern industrial smart factories, monitoring high-frequency sensor streams (
 
 ### ⚙️ Hardware Simulator & Benchmark Suite
 - **Multi-Machine Simulator (`simulator/simulator.js`):** Generates realistic telemetry for 4 industrial nodes with configurable profiles (`--profile normal`, `stress`, `boiler_focus`), intervals, and anomaly rates.
-- **High-Throughput Load Tester (`simulator/loadTest.js`):** Benchmarked at **7,921 writes/sec** with sub-10ms P95 latency and 0% drop rate.
+- **High-Throughput Load Tester (`simulator/loadTest.js`):** Recorded **3,040 writes/sec** (`10,000` records in `3.29s`, `0` failed records, `60.1ms` avg latency, `854ms` P95 latency) in `simulator/load-test-report.json`.
 
 ---
 
